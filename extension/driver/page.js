@@ -361,9 +361,12 @@ export function createPage(tabId, { chromeApi = globalThis.chrome, log = () => {
           'waitForFunction cannot receive an element handle in the extension (no eval under MV3 CSP); pass handle.selector and query it inside fn',
         );
       }
-      await poll('page.waitForFunction', `waiting for function ${fn.name || '(anonymous)'}`, opts, async () => {
-        return { done: !!(await exec(fn, arg === undefined ? [] : [arg])) };
+      const value = await poll('page.waitForFunction', `waiting for function ${fn.name || '(anonymous)'}`, opts, async () => {
+        const v = await exec(fn, arg === undefined ? [] : [arg]);
+        return { done: !!v, value: v };
       });
+      // Playwright resolves a JSHandle and crawlDom calls handle.jsonValue().
+      return { jsonValue: async () => value, dispose: async () => {} };
     },
 
     /**

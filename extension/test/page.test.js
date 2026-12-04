@@ -207,6 +207,28 @@ test('waitForFunction rejects an element handle with a TypeError, before polling
   assert.equal(fc.calls.scripts.length, before);
 });
 
+test('waitForFunction resolves a handle whose jsonValue is the truthy result', async () => {
+  const fc = fakeChrome();
+  const page = createPage(7, { chromeApi: fc.chromeApi });
+  const handle = await page.waitForFunction(() => 'changed', undefined, { timeout: 500 });
+  assert.equal(await handle.jsonValue(), 'changed');
+  await handle.dispose();
+});
+
+test('the real waitForFunction-based waitForFocusChange returns true when the focus name changes', async () => {
+  const { waitForFocusChange } = await import('../core/crawlDom.js');
+  dom.window.document.body.innerHTML =
+    '<section aria-label="Person in focus"><span role="img" aria-label="Nunes, Rafael"></span></section>';
+  const fc = fakeChrome();
+  const page = createPage(7, { chromeApi: fc.chromeApi });
+  setTimeout(() => {
+    dom.window.document.querySelector('[role="img"]').setAttribute('aria-label', 'Tavares, Bruno');
+  }, 100);
+  assert.equal(await waitForFocusChange(page, 'Nunes, Rafael', 3000), true);
+  // and still false when nothing changes
+  assert.equal(await waitForFocusChange(page, 'Tavares, Bruno', 400), false);
+});
+
 test('driver sources contain no eval or new Function (MV3 CSP)', async () => {
   const { readFile } = await import('node:fs/promises');
   for (const f of ['../driver/engine.js', '../driver/page.js']) {

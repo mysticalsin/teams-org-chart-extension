@@ -671,9 +671,37 @@ async function reopenSeed(page, config, seedEmail, step, memory, seedFocus) {
   return openByEmail(page, config, seedEmail, step, memory);
 }
 
+/**
+ * Was this name's profile read in a PREVIOUS crawl (so its tabs can be skipped)?
+ * A person read earlier in THIS crawl does not count: reopening the name then is a
+ * namesake check, and without the tabs there is no e-mail to tell the two apart.
+ */
+export function wasReadBefore(graph, visited, nameKey) {
+  const known = graph.people[nameKey];
+  return Boolean(known?.email && known?.crawledAt) && !graph.homonimos?.[nameKey] && !visited.has(nameKey);
+}
+
+/**
+ * After a namesake is split off, the name key's owner gets back the manager the
+ * other manager's list had overwritten (applyRelation moves managerKey) and
+ * reassignReport then dropped.
+ */
+export function restoreOwnerManager(graph, origin, nameKey) {
+  const owner = graph.people[nameKey];
+  const previous = origin?.previousManagerKey;
+  if (!owner || !previous || previous === origin.managerKey || owner.managerKey !== undefined) return;
+  if (graph.people[previous]) owner.managerKey = previous;
+}
+
 /** Writes into the graph what was read from a panel. */
-function recordReading(graph, reading, focusKey) {
+export function recordReading(graph, reading, focusKey) {
   const { people, relations } = toGraph(reading, { focusKey });
+  // A job title taken from a profile beats the one in somebody else's list: the
+  // list entry carries no e-mail, so for a namesake it would overwrite the title
+  // of whoever owns the name key.
+  for (const person of people.values()) {
+    if (person.key !== focusKey && graph.people[person.key]?.crawledAt) delete person.jobTitle;
+  }
   for (const person of people.values()) upsertPerson(graph, person);
   for (const relation of relations) applyRelation(graph, relation);
   return { people: people.size, relations: relations.length };
@@ -952,7 +980,7 @@ export async function crawlOrgDom({
     // e-mail is what needs checking.
     const likelyKey = keyOf(reading.focus.name);
     const known = graph.people[likelyKey];
-    const alreadyRead = Boolean(known?.email && known?.crawledAt) && !graph.homonimos?.[likelyKey];
+    const alreadyRead = wasReadBefore(graph, visited, likelyKey);
 
     let details;
     if (alreadyRead) {
@@ -1027,6 +1055,7 @@ export async function crawlOrgDom({
           to: key,
           exclusive: origin.exclusive,
         });
+        restoreOwnerManager(graph, origin, identity.nameKey);
       }
     }
     // A name already known as ambiguous and with no e-mail to break the tie: it
@@ -1167,7 +1196,9 @@ export async function crawlOrgDom({
         // The origin only follows the direct reports: it is the one edge this
         // panel states without ambiguity, and therefore the only one we know
         // how to correct.
-        const childOrigin = descends ? { managerKey: key, exclusive: !repeatedInList } : undefined;
+        const childOrigin = descends
+          ? { managerKey: key, exclusive: !repeatedInList, previousManagerKey: previousManager.get(childKey) }
+          : undefined;
         await visit(depth + 1, descends, childOrigin, path, report);
       } else {
         step(`   the Organização tab did not open for ${report.name}`);
