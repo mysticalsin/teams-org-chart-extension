@@ -1,0 +1,1236 @@
+/**
+ * Org chart traversal by reading the rendered HTML.
+ *
+ * Replaces the network capture, which did not work: the Teams hierarchy does
+ * not travel as parseable JSON, it only exists drawn on screen.
+ *
+ * The descent uses the interface itself. Each direct report has an "Exibir
+ * perfil de X" button; clicking it swaps the card to that person, and the
+ * header has a "Voltar ao perfil anterior". That is a stack, so the traversal
+ * is depth-first, and we need nobody's e-mail except the seed's.
+ *
+ * Teams' stack is not ours, though: it gets lost on deep crawls. So each visit
+ * also carries its own path from the seed, and when "back" fails the crawl
+ * finds its way back to the node it was on instead of dropping the branch.
+ */
+import {
+  downloadPhotos,
+  readOrgPanel,
+  readPersonDetails,
+  pickEmail,
+  isSamePerson,
+  classifyLines,
+  mapFields,
+} from './scrape.js';
+import {
+  keyOf,
+  toGraph,
+  resolveIdentity,
+  markNamesakes,
+  reassignReport,
+} from './identity.js';
+import { saveGraph, upsertPerson, applyRelation } from './store.js';
+
+const BACK_BUTTON = /voltar ao perfil anterior|back to previous profile/i;
+const ORG_TAB = /organiza/i;
+
+// How many times it is worth reopening an already visited name just to check
+// whether it is the same person. Without a cap, a tenant full of "Silva, Joao"
+// would double the crawl time.
+const RECHECKS_PER_NAME = 3;
+const RECHECKS_TOTAL = 40;
+
+/**
+ * CSS selector by exact aria-label.
+ *
+ * `getByLabel(...).first()` always opens the SAME person when two namesakes
+ * share the label. With the raw selector we can ask for `.nth(i)` and reach the
+ * second one.
+ */
+const ariaSelector = (label) =>
+  `[aria-label="${label.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"]`;
+
+/**
+ * Name of whoever is in focus on the card: our anchor to know the screen changed.
+ *
+ * Only a VISIBLE focus section counts. Teams can keep the previous profile's
+ * view in the HTML, hidden, after switching: the first section in the document
+ * was then that stale one, its name never changed, and every profile switch ran
+ * to the 12s ceiling (8 of 8 in a real crawl) although the screen had changed.
+ */
+const FOCUS_IN_PAGE = () => {
+  const section = Array.from(document.querySelectorAll('section[aria-label]')).find((s) => {
+    const r = s.getBoundingClientRect();
+    return r.width > 2 && r.height > 2 && /foco|focus/i.test(s.getAttribute('aria-label') || '');
+  });
+  const marker = section && section.querySelector('[role="img"][aria-label]');
+  return marker ? marker.getAttribute('aria-label') : null;
+};
+
+/**
+ * Waits for the card to show ANOTHER person.
+ *
+ * We replaced the fixed sleeps with this: I used to wait 3s per person whether
+ * it was needed or not, which added up to minutes of useless waiting in a crawl
+ * of dozens of profiles.
+ *
+ * The person in focus only exists on the Organização tab. Where Teams opens
+ * the new profile on another tab ("Overview"), that section never came back
+ * on its own and every switch ran to the ceiling: 8 of 8 in a real crawl. So
+ * the card leaving the org tab also counts as "the profile changed"; we then
+ * open the tab again and confirm by the name in focus.
+ */
+export async function waitForFocusChange(page, previous, timeoutMs = 12_000) {
+  const deadline = Date.now() + timeoutMs;
+  const outcome = await page
+    .waitForFunction(
+      (prev) => {
+        const isVisible = (el) => {
+          const r = el.getBoundingClientRect();
+          return r.width > 2 && r.height > 2;
+        };
+        // Visible only, for the same reason as FOCUS_IN_PAGE.
+        const section = Array.from(document.querySelectorAll('section[aria-label]')).find(
+          (s) => isVisible(s) && /foco|focus/i.test(s.getAttribute('aria-label') || ''),
+        );
+        const marker = section && section.querySelector('[role="img"][aria-label]');
+        const name = marker ? marker.getAttribute('aria-label') : null;
+        if (name && name !== prev) return 'changed';
+        if (name) return false;
+        const orgTab = Array.from(document.querySelectorAll('[role="tab"]')).find(
+          (t) => isVisible(t) && /organiza/i.test(t.textContent || ''),
+        );
+        return orgTab && orgTab.getAttribute('aria-selected') !== 'true' ? 'other-tab' : false;
+      },
+      previous,
+      { timeout: timeoutMs },
+    )
+    .then((handle) => handle.jsonValue())
+    .catch(() => null);
+
+  if (outcome === 'changed') return true;
+  if (outcome !== 'other-tab') return false;
+
+  await ensureOrgTab(page);
+  const remaining = Math.max(1000, deadline - Date.now());
+  return page
+    .waitForFunction(
+      (prev) => {
+        const section = Array.from(document.querySelectorAll('section[aria-label]')).find((s) => {
+          const r = s.getBoundingClientRect();
+          return r.width > 2 && r.height > 2 && /foco|focus/i.test(s.getAttribute('aria-label') || '');
+        });
+        const marker = section && section.querySelector('[role="img"][aria-label]');
+        const name = marker ? marker.getAttribute('aria-label') : null;
+        return Boolean(name) && name !== prev;
+      },
+      previous,
+      { timeout: remaining },
+    )
+    .then(() => true)
+    .catch(() => false);
+}
+
+/**
+ * A wait ceiling that calibrates itself to the machine.
+ *
+ * A fixed number is a bad deal for both sides. On a fast machine, the ceiling
+ * only shows up when the wait is going to fail, and then it costs the full 12s,
+ * which in a real crawl added up to 109s just switching profiles. On a slow
+ * machine or a bad VPN, lowering the number blindly would abandon work that
+ * was going to succeed.
+ *
+ * So the ceiling now equals what THIS machine has shown it needs: a multiple of
+ * the median of the waits that succeeded, between a floor and a ceiling. While
+ * there are not enough samples, the ceiling applies: distrusting the unknown is
+ * cheap.
+ */
+export function adaptivePace({ floor = 3000, ceiling = 12_000, factor = 4, minSamples = 3 } = {}) {
+  const samples = [];
+  return {
+    limit() {
+      if (samples.length < minSamples) return ceiling;
+      const sorted = [...samples].sort((a, b) => a - b);
+      const median = sorted[Math.floor(sorted.length / 2)];
+      return Math.max(floor, Math.min(ceiling, Math.round(median * factor)));
+    },
+    record(ms) {
+      samples.push(ms);
+      // Short window: if Teams slows down mid-crawl, the ceiling rises with it
+      // instead of staying stuck on the average from the start.
+      if (samples.length > 12) samples.shift();
+    },
+  };
+}
+
+/** Is the Organização tab open? If not, open it and wait for the panel to appear. */
+async function ensureOrgTab(page) {
+  // A hidden tab of a stale view does not count: clicking it opens nothing.
+  const tab = page.locator('[role="tab"]').filter({ hasText: ORG_TAB, visible: true }).first();
+  if ((await tab.count().catch(() => 0)) === 0) return false;
+
+  if ((await tab.getAttribute('aria-selected').catch(() => null)) !== 'true') {
+    await tab.click({ timeout: 8000 }).catch(() => {});
+    // Ready when the focus section exists, not when the clock says 2.5s.
+    await page
+      .waitForFunction(
+        () =>
+          Array.from(document.querySelectorAll('section[aria-label]')).some((s) => {
+            const r = s.getBoundingClientRect();
+            return (
+              r.width > 2 &&
+              r.height > 2 &&
+              /foco|focus|relat[oó]rios diretos|direct report/i.test(s.getAttribute('aria-label') || '')
+            );
+          }),
+        undefined,
+        { timeout: 10_000 },
+      )
+      .catch(() => {});
+  }
+  return true;
+}
+
+/**
+ * Opens the profile card of the person in the current chat.
+ *
+ * Tries each candidate and CONFIRMS by checking that the Organização tab
+ * appeared. I used to trust the click and carry on with the wrong card, which
+ * is what made the log say "card opened" when it had actually opened the chat
+ * details.
+ */
+async function openProfileCard(page, config, onStep, memory = {}) {
+  if (await openProfileCardOnce(page, config, onStep, memory)) return true;
+  // Extension only: synthetic (DOM) clicks may be what failed. Switch to trusted
+  // clicks (chrome.debugger) and give the whole sequence one more go.
+  if (await escalateClicks(page, onStep)) return openProfileCardOnce(page, config, onStep, memory);
+  return false;
+}
+
+/**
+ * Switches the driver from synthetic DOM clicks to trusted ones, when it can.
+ * Resolves true only if it really switched, so callers retry exactly once: after
+ * escalating, canEscalate() is false and a second failure is final.
+ */
+async function escalateClicks(page, onStep) {
+  if (!page.driver?.canEscalate?.()) return false;
+  onStep('switching to trusted clicks (chrome.debugger)');
+  return Boolean(await page.driver.escalate());
+}
+
+async function openProfileCardOnce(page, config, onStep, memory = {}) {
+  const attempts = [
+    ...(config.profileCardTriggers ?? []).map((selector) => ({ action: 'click', selector })),
+    ...(config.profileCardHovers ?? []).map((selector) => ({ action: 'hover', selector })),
+  ];
+
+  /**
+   * The trigger that worked last time goes first.
+   *
+   * Each wrong attempt costs the click plus 4s waiting for the org chart tab
+   * that never comes. On a real tenant the first trigger in the list failed 23
+   * times out of 23, and the second one hit 22: that was almost two minutes per
+   * crawl spent repeating a selector that had never worked there. The right
+   * order depends on the tenant, so it is learned instead of guessed in the
+   * configuration.
+   */
+  if (memory.winner) {
+    const i = attempts.findIndex(
+      (t) => t.action === memory.winner.action && t.selector === memory.winner.selector,
+    );
+    if (i > 0) attempts.unshift(...attempts.splice(i, 1));
+  }
+
+  const record = (selector, succeeded) => {
+    if (!memory.stats) return;
+    const e = memory.stats.get(selector) ?? { attempts: 0, successes: 0 };
+    e.attempts += 1;
+    if (succeeded) e.successes += 1;
+    memory.stats.set(selector, e);
+  };
+
+  /*
+   * How long to wait for the Organização tab after each attempt. Until a
+   * trigger has worked in this crawl, the card may be loading for the first
+   * time: right after a sign-in on a fresh profile, Teams fetches the card's
+   * code on the first open, and 4s ran out before the tab appeared on every
+   * trigger. Once one worked, the card is warm and 4s is plenty.
+   */
+  const cardWait = memory.winner ? 4000 : 12_000;
+
+  for (const { action, selector } of attempts) {
+    const target = page.locator(selector).first();
+    if (!(await target.isVisible().catch(() => false))) continue;
+
+    if (action === 'hover') {
+      // In Teams, resting the mouse over the avatar opens the card without clicking.
+      await target.hover({ timeout: 5000 }).catch(() => {});
+    } else {
+      await target.click({ timeout: 5000 }).catch(() => {});
+    }
+
+    // Instead of sleeping and hoping: wait for the org chart tab to show up. It
+    // returns as soon as the tab appears, and gives up fast when the trigger
+    // was the wrong one.
+    await page
+      .locator('[role="tab"]')
+      .filter({ hasText: ORG_TAB, visible: true })
+      .first()
+      .waitFor({ state: 'visible', timeout: cardWait })
+      .catch(() => {});
+
+    if (await ensureOrgTab(page)) {
+      record(selector, true);
+      memory.winner = { action, selector };
+      onStep(`profile card opened and confirmed (${action} on ${selector})`);
+      return true;
+    }
+    record(selector, false);
+    onStep(`${action} on ${selector} did not open the card, trying the next one`);
+    // What did open, if anything: a card whose org tab has another name shows
+    // up here, and that is the difference between a wrong trigger and a tenant
+    // that hides the org chart.
+    const tabs = await visibleTabs(page);
+    if (tabs.length) onStep(`   tabs on screen after it: ${tabs.join(' | ')}`);
+    await page.keyboard.press('Escape').catch(() => {});
+    // Closing a popup with Escape does not take half a second. That was 600ms
+    // paid on every wrong attempt, with nothing waiting on it.
+    await page.waitForTimeout(200);
+  }
+
+  // Last resort: the header's "..." menu usually has "Exibir perfil".
+  for (const trigger of config.profileMenuTriggers ?? []) {
+    const menu = page.locator(trigger).first();
+    if (!(await menu.isVisible().catch(() => false))) continue;
+
+    await menu.click({ timeout: 5000 }).catch(() => {});
+    const item = page.locator('[role="menuitem"]').filter({ hasText: /perfil|profile/i }).first();
+    await item.waitFor({ state: 'visible', timeout: 4000 }).catch(() => {});
+
+    if (await item.isVisible().catch(() => false)) {
+      await item.click({ timeout: 5000 }).catch(() => {});
+      await page
+        .locator('[role="tab"]')
+        .filter({ hasText: ORG_TAB, visible: true })
+        .first()
+        .waitFor({ state: 'visible', timeout: 5000 })
+        .catch(() => {});
+      if (await ensureOrgTab(page)) {
+        onStep(`card opened through the "..." menu (${trigger})`);
+        return true;
+      }
+    }
+    onStep(`the menu ${trigger} did not lead to the profile`);
+    await page.keyboard.press('Escape').catch(() => {});
+  }
+
+  return false;
+}
+
+/** Did the chat really open? Tells "wrong e-mail" apart from "card did not open". */
+async function chatIsOpen(page) {
+  const markers = ['[data-tid="chat-title"]', '[data-tid="chat-title-avatar"]', '[data-tid^="participant-"]'];
+  for (const marker of markers) {
+    if (await page.locator(marker).first().isVisible().catch(() => false)) return true;
+  }
+  return false;
+}
+
+/** The labels of the tabs on screen, clipped: Teams UI words, not people's data. */
+async function visibleTabs(page) {
+  return page
+    .evaluate(() =>
+      Array.from(document.querySelectorAll('[role="tab"]'))
+        .filter((el) => {
+          const r = el.getBoundingClientRect();
+          return r.width > 2 && r.height > 2;
+        })
+        .map((el) => (el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 24))
+        .filter(Boolean)
+        .slice(0, 8),
+    )
+    .catch(() => []);
+}
+
+/** Lists what was clickable in the header, so I can stop guessing selectors. */
+async function inspectHeader(page) {
+  return page
+    .evaluate(() => {
+      const isVisible = (el) => {
+        const r = el.getBoundingClientRect();
+        return r.width > 2 && r.height > 2 && r.top < 320;
+      };
+      const clip = (v) => (v && v.length > 24 ? `${v.slice(0, 24)}«...»` : v);
+      // The Teams title bar (app launcher, search, settings, your own avatar)
+      // is the same on every screen and used to fill the whole list, pushing
+      // the chat header, which is where the trigger lives, out of it.
+      const TITLE_BAR = '[data-tid="app-layout-area--title-bar"], [data-tid="title-bar"]';
+      const LAYOUT = /^(all-phased-rendering-complete|experience-layout|slot-measurer|app-layout-area--)/;
+      return Array.from(document.querySelectorAll('button, [role="button"], [data-tid], [role="img"]'))
+        .filter(isVisible)
+        .filter((el) => !el.closest(TITLE_BAR))
+        .filter((el) => !LAYOUT.test(el.getAttribute('data-tid') ?? ''))
+        .slice(0, 40)
+        .map((el) => ({
+          tag: el.tagName.toLowerCase(),
+          tid: el.getAttribute('data-tid') ?? undefined,
+          label: clip(el.getAttribute('aria-label') ?? undefined),
+        }))
+        .filter((e) => e.tid || e.label);
+    })
+    .catch(() => []);
+}
+
+// Profile card tabs that are worth opening, and the ones that are not.
+//
+// Each tab costs a click and up to 6s waiting for confirmation. Opening "Notas"
+// to find 12 fields, 0 e-mails and 0 phones, which is what a real crawl
+// recorded, is the kind of expense that is paid once per person and vanishes
+// into the total.
+const CHAT_TABS =
+  /chat|arquivo|file|compartilhad|shared|recap|enredo|storyline|adicionar|nota|note|atividade|activity|tarefa|task|reuni[aão]|meeting|m[ií]dia|media|imagen|image/i;
+
+/**
+ * Is this a tab with content, or a control of the tab bar?
+ *
+ * Teams also uses role="tab" on the overflow button ("+1", "+3"), which opens
+ * no content at all. In a real crawl it was opened 11 times, once per person,
+ * and since it is never selected the wait ran all the way to the ceiling every
+ * time; on its own it accounted for a good part of the time spent reading
+ * profiles.
+ */
+export function contentTab(text) {
+  const cleaned = (text ?? '').replace(/\s+/g, ' ').trim();
+  if (!cleaned) return false;
+  if (/^\+\s*\d+$/.test(cleaned)) return false;   // "+1", "+ 3": tab bar overflow
+  return /\p{L}{3}/u.test(cleaned);               // must contain a real word
+}
+
+// Scoped to the org chart sections: outside them there is "Exibir mais
+// aplicativos", from the Teams bar, which has nothing to do with people.
+const MORE_BUTTONS =
+  'section[aria-label] button[aria-label*="ostrar mais"], ' +
+  'section[aria-label] button[aria-label*="xibir mais"], ' +
+  'section[aria-label] button[aria-label*="how more"]';
+
+// "Exibir mais pessoas trabalhando com X" opens the peers list, which does not
+// go into the org chart. Each of those clicks cost a round trip and up to 4s of
+// waiting to load people who would be discarded right after.
+const IRRELEVANT_MORE =
+  /aplicativo|app|arquivo|file|mensagem|message|canal|channel|trabalha(ndo|m) com|working with/i;
+
+/**
+ * Opens the lists the interface left collapsed.
+ *
+ * The panel hides part of the people behind "Mostrar mais 2 gerentes ocultos"
+ * and "Exibir mais pessoas trabalhando com X". Without clicking those buttons,
+ * the reading is silently incomplete, which is the worst kind of incomplete.
+ */
+async function expandLists(page, step) {
+  let expanded = 0;
+  const alreadyTried = new Set();
+
+  for (let round = 0; round < 6; round++) {
+    const buttons = page.locator(MORE_BUTTONS);
+    const total = await buttons.count().catch(() => 0);
+
+    let target;
+    let label = '';
+    for (let i = 0; i < total; i++) {
+      const candidate = buttons.nth(i);
+      const text = (await candidate.getAttribute('aria-label').catch(() => '')) ?? '';
+      if (IRRELEVANT_MORE.test(text) || alreadyTried.has(text)) continue;
+      if (!(await candidate.isVisible().catch(() => false))) continue;
+      target = candidate;
+      label = text;
+      break;
+    }
+    if (!target) break;
+
+    alreadyTried.add(label);
+    const before = await page.locator('section[aria-label] li').count().catch(() => 0);
+    await target.click({ timeout: 5000 }).catch(() => {});
+
+    const grew = await page
+      .waitForFunction((n) => document.querySelectorAll('section[aria-label] li').length > n, before, { timeout: 4000 })
+      .then(() => true)
+      .catch(() => false);
+
+    // If the list did not grow, the button was not a people one. Record it and
+    // do not insist: that is what burned 8s per useless click.
+    if (!grew) continue;
+
+    expanded++;
+    step(`   expanded: "${label.slice(0, 46)}"`);
+  }
+
+  return expanded;
+}
+
+/**
+ * Finds the button that opens the profile of someone in the list.
+ *
+ * "Somebody's button vanished from the screen" had different causes and the
+ * code treated them all as one: it gave up on the person. In a real crawl that
+ * skipped dozens of profiles. Here they become attempts in order of cost:
+ *
+ *   1. the item exists but is outside the visible area: the Teams list only
+ *      draws what is on screen, so scrolling to it is what makes it exist;
+ *   2. the screen redrew and the index moved: searching by label finds it
+ *      again;
+ *   3. the list came back COLLAPSED after we visited someone, and whoever was
+ *      behind "Mostrar mais" is no longer in the HTML. Expanding again
+ *      recovers it.
+ */
+async function findButton(page, person, step) {
+  const index = person.openIndex ?? 0;
+
+  const candidates = () => {
+    const list = [];
+    // Visible ones only, on every path: the index is counted among visible
+    // elements (readOrgPanel), and a hidden copy of the list left by a previous
+    // view was what "first()" found, so the person was skipped as vanished.
+    const shown = { visible: true };
+    // By index first: two namesakes have the same "Exibir perfil de X", and the
+    // first is not necessarily the one we are looking for.
+    if (person.openLabel) list.push(page.locator(ariaSelector(person.openLabel)).filter(shown).nth(index));
+    if (person.openSelector) {
+      list.push(page.getByLabel(person.openSelector, { exact: true }).filter(shown).first());
+    }
+    if (person.openLabel && index > 0) {
+      list.push(page.locator(ariaSelector(person.openLabel)).filter(shown).first());
+    }
+    return list;
+  };
+
+  const attempt = async () => {
+    for (const target of candidates()) {
+      if ((await target.count().catch(() => 0)) === 0) continue;
+      await target.scrollIntoViewIfNeeded({ timeout: 2500 }).catch(() => {});
+      if (await target.isVisible().catch(() => false)) return target;
+    }
+    return undefined;
+  };
+
+  const found = await attempt();
+  if (found) return found;
+
+  const expanded = await expandLists(page, () => {});
+  if (!expanded) return undefined;
+  step('   the list had collapsed; I reopened it and searched again');
+  return attempt();
+}
+
+/**
+ * Goes through the card's other tabs ("Visao geral", "Contato") to gather
+ * e-mail, phone and the rest. Returns to the Organização tab when done.
+ */
+async function collectDetails(page, step, returnToOrgTab = true, expectedName = undefined) {
+  const gathered = { emails: new Set(), phones: new Set(), lines: [], fields: {} };
+  // Who the card claimed to be, so the caller can check it is really the person
+  // asked for. Without it, a card that did not change went unnoticed.
+  let nameOnCard;
+  let scope;
+  // Visible tabs only: a hidden tab of a stale view costs a 5s click timeout.
+  const tabs = page.locator('[role="tab"]').filter({ visible: true });
+  const total = await tabs.count().catch(() => 0);
+
+  for (let i = 0; i < total; i++) {
+    const tab = tabs.nth(i);
+    const text = (await tab.textContent().catch(() => '')) ?? '';
+    if (ORG_TAB.test(text) || CHAT_TABS.test(text) || !contentTab(text)) continue;
+
+    await tab.click({ timeout: 5000 }).catch(() => {});
+
+    // By the ELEMENT itself, not by index: the tab bar redraws when switching
+    // tabs, and an index that slipped never confirmed, so the wait ran to the
+    // ceiling every time, for every person.
+    const marker = await tab.elementHandle().catch(() => null);
+    if (marker) {
+      await page
+        // The extension cannot hand a DOM node to the page (no eval under MV3
+        // CSP, JSON-only arguments), so the handle marks its element and we
+        // query that mark. Same element, same check.
+        .waitForFunction(
+          (sel) => document.querySelector(sel)?.getAttribute('aria-selected') === 'true',
+          marker.selector,
+          { timeout: 3000 },
+        )
+        .catch(() => {});
+      await marker.dispose().catch(() => {});
+    }
+
+    const details = await page.evaluate(readPersonDetails, expectedName ?? null).catch(() => undefined);
+    if (!details) continue;
+
+    for (const email of details.emails) gathered.emails.add(email);
+    for (const tel of details.phones) gathered.phones.add(tel);
+    gathered.lines.push(...details.lines);
+    Object.assign(gathered.fields, details.fields ?? {});
+    if (!nameOnCard && details.name) nameOnCard = details.name;
+    if (details.scope === 'document') scope = 'document';
+    const fieldCount = Object.keys(details.fields ?? {}).length;
+    step(`   tab "${text.trim().slice(0, 20)}": ${fieldCount} fields, ${details.emails.length} e-mails, ${details.phones.length} phones`);
+  }
+
+  if (returnToOrgTab) await ensureOrgTab(page);
+  return {
+    name: nameOnCard,
+    scope: scope ?? 'card',
+    emails: [...gathered.emails],
+    phones: [...gathered.phones],
+    lines: gathered.lines,
+    fields: gathered.fields,
+  };
+}
+
+/**
+ * Where to resume from when the card navigation gets lost on `path`.
+ *
+ * `path` runs from the seed (index 0) to the node we need to be back on. A
+ * person whose e-mail we already read can be reopened directly by the deep
+ * link; from there, the rest of the path is replayed by clicking. The deepest
+ * such person goes first, because each replayed hop costs a profile switch.
+ * The seed always closes the list: its e-mail is the one we always have.
+ *
+ * At most `tries` anchors: when the way down fails from one person it tends to
+ * fail from the ones above too, and each attempt reloads Teams.
+ */
+export function recoveryAnchors(path, tries = 3) {
+  const anchors = [];
+  for (let i = path.length - 1; i > 0 && anchors.length < tries - 1; i--) {
+    if (path[i].email) anchors.push(i);
+  }
+  anchors.push(0);
+  return anchors;
+}
+
+/**
+ * The chat deep link for `email`. Teams web runs on two hosts, so the template
+ * carries {origin} and it is filled from the Teams tab itself. A template without
+ * {origin} (an old per-company override) keeps working as it did.
+ */
+async function deepLink(page, config, email) {
+  const origin = config.personDeepLink.includes('{origin}') ? await page.origin() : '';
+  return config.personDeepLink
+    .replace('{origin}', origin)
+    .replace('{email}', encodeURIComponent(email));
+}
+
+/** Opens the chat with `email` and, on it, that person's profile card. */
+async function openByEmail(page, config, email, step, memory) {
+  try {
+    await page.goto(await deepLink(page, config, email), {
+      waitUntil: 'domcontentloaded',
+      timeout: 45_000,
+    });
+  } catch {
+    return false;
+  }
+
+  await page
+    .locator('[data-tid="chat-title"], [data-tid="chat-title-avatar"], [data-tid^="participant-"]')
+    .first()
+    .waitFor({ state: 'visible', timeout: 20_000 })
+    .catch(() => {});
+
+  return openProfileCard(page, config, step, memory);
+}
+
+/**
+ * Goes back to the starting point when the card navigation gets lost.
+ *
+ * The seed's deep link is the one position we can always reach, because the
+ * seed is the one person whose e-mail we have from the start.
+ */
+async function reopenSeed(page, config, seedEmail, step, memory, seedFocus) {
+  /*
+   * Cheap path first: the CHAT is still open behind the card. Closing the card
+   * and opening it again from the header brings the starting person back
+   * without reloading Teams.
+   *
+   * Reloading is the most expensive operation we do, and a real crawl paid for
+   * it 19 times. But the cheap path has a risk the expensive one does not: if
+   * Escape does not close the card, what is on screen is the WRONG person and
+   * the traversal would start walking another person's tree believing it is
+   * the seed. That is why it only counts with confirmation of who is in focus;
+   * without it, it falls back to the usual reload.
+   */
+  if (seedFocus) {
+    await page.keyboard.press('Escape').catch(() => {});
+    if (await openProfileCard(page, config, () => {}, memory)) {
+      const focus = await page.evaluate(FOCUS_IN_PAGE).catch(() => null);
+      if (focus && focus === seedFocus) {
+        step('   went back to the starting person without reloading Teams');
+        return true;
+      }
+      step('   the reopened card was not the starting person\'s; reloading');
+    }
+  }
+
+  return openByEmail(page, config, seedEmail, step, memory);
+}
+
+/** Writes into the graph what was read from a panel. */
+function recordReading(graph, reading, focusKey) {
+  const { people, relations } = toGraph(reading, { focusKey });
+  for (const person of people.values()) upsertPerson(graph, person);
+  for (const relation of relations) applyRelation(graph, relation);
+  return { people: people.size, relations: relations.length };
+}
+
+/**
+ * Downloads the photos of whoever showed up in the panel and has no photo in
+ * the graph yet.
+ *
+ * In a batch and only once per person: the photo is the most expensive data we
+ * collect, and the one that changes least.
+ */
+async function collectPhotos(page, graph, reading, step, focusKey) {
+  const pending = new Map();
+
+  // Without the peers: they do not go into the graph, and downloading the
+  // photo of someone who will not appear is the most expensive crawl cost
+  // incurred for nothing.
+  for (const person of [reading.focus, ...reading.managers, ...reading.directReports]) {
+    if (!person?.photo || !person.name) continue;
+    // The photo of whoever is in focus goes to the resolved key, not to the
+    // name's: otherwise the freshly separated namesake would show up with the
+    // other one's face.
+    const key = person === reading.focus && focusKey ? focusKey : keyOf(person.name);
+    if (graph.people[key]?.photo) continue;
+    pending.set(person.photo, key);
+  }
+  if (pending.size === 0) return 0;
+
+  const downloaded = await page.evaluate(downloadPhotos, [...pending.keys()]).catch(() => ({}));
+
+  let n = 0;
+  for (const [url, key] of pending) {
+    if (!downloaded[url]) continue;
+    upsertPerson(graph, { key, photo: downloaded[url] });
+    n++;
+  }
+  if (n) step(`   ${n} photo(s) downloaded`);
+  return n;
+}
+
+/**
+ * `maxDepth` accepts Infinity: it descends while there are direct reports. In
+ * that mode the only brake is `maxPeople`, and hitting it is reported in
+ * `limitReached`: a crawl that stops at the cap is incomplete, and whoever
+ * reads it needs to know.
+ *
+ * @returns {Promise<{visited:number,total:number,truncated:string[],limitReached:boolean,lostBranches:number}>}
+ */
+export async function crawlOrgDom({
+  page,
+  config,
+  graph,
+  seedEmail,
+  maxDepth = 1,
+  maxPeople = 50,
+  full = false,
+  onProgress = () => {},
+  shouldStop = () => false,
+}) {
+  const step = (message) => onProgress({ type: 'step', message });
+  const visited = new Set();
+  const truncated = new Set();
+  const rechecks = new Map();
+  let visitedCount = 0;
+  let limitReached = false;
+  let lostBranches = 0;
+  let recovered = 0;
+  let namesakes = 0;
+  let rechecksSpent = 0;
+  let rechecksDenied = 0;
+  let skipped = 0;
+
+  // Which trigger opens the profile card on this tenant. Learned the first time
+  // and reused for the rest of the crawl.
+  const cardState = { winner: undefined, stats: new Map() };
+  // Who is in focus when we are on the starting person. It is the confirmation
+  // that allows resuming the crawl without reloading Teams.
+  let seedFocus;
+  // How long it usually takes for the card to show another person on this
+  // machine. Without it, every failed switch costs the whole ceiling.
+  const focusPace = adaptivePace();
+
+  /**
+   * Where the time went.
+   *
+   * "Why does it take so long?" only has an honest answer with measurement: the
+   * stages cost orders of magnitude apart and intuition gets wrong which one is
+   * expensive. This goes to the log and to the end of the crawl.
+   */
+  const timing = { details: 0, lists: 0, photos: 0, navigation: 0, recovery: 0, start: 0 };
+  // Switching profiles became 78% of the time, and a ceiling that blows and a
+  // wait that takes long are OPPOSITE problems: the first is solved by lowering
+  // the number, the second is not solved by waiting less. Without separating
+  // the two, the next adjustment would be a guess.
+  const switches = { ok: 0, msOk: 0, timedOut: 0, msTimedOut: 0 };
+  const recordSwitch = (ms, succeeded) => {
+    if (succeeded) { switches.ok += 1; switches.msOk += ms; }
+    else { switches.timedOut += 1; switches.msTimedOut += ms; }
+  };
+  const startedAt = Date.now();
+  const timed = async (bucket, task) => {
+    const t0 = Date.now();
+    try {
+      return await task();
+    } finally {
+      timing[bucket] += Date.now() - t0;
+    }
+  };
+
+  /** Did we reach the cap? Records it, so the end of the crawl can warn. */
+  const isFull = () => {
+    if (visitedCount < maxPeople) return false;
+    limitReached = true;
+    return true;
+  };
+
+  /**
+   * Is it worth reopening this already visited name to check whether it is
+   * another person?
+   *
+   * We only spend a reopening when there is a reason: the name appears twice in
+   * the same list, or appears under a different manager from the one we
+   * already had. In a tree, those two situations are exactly the namesake
+   * signal.
+   */
+  const canRecheck = (key) => {
+    const spent = rechecks.get(key) ?? 0;
+    if (spent >= RECHECKS_PER_NAME || rechecksSpent >= RECHECKS_TOTAL) {
+      rechecksDenied++;
+      return false;
+    }
+    rechecks.set(key, spent + 1);
+    rechecksSpent++;
+    return true;
+  };
+
+  // The traversal enters through the deep link, which only accepts an e-mail. A
+  // name resolved to an internal identifier is no use here, so better say so
+  // plainly.
+  if (!seedEmail?.includes('@')) {
+    return {
+      error: `"${seedEmail}" is not an e-mail. The crawl starts from a chat deep link, which requires the person's full e-mail.`,
+    };
+  }
+
+  const startT = Date.now();
+  step(`opening the chat with ${seedEmail}`);
+  await page.goto(await deepLink(page, config, seedEmail), {
+    waitUntil: 'domcontentloaded',
+    timeout: 45_000,
+  });
+  // Ready when the chat header exists, not after a fixed 4s.
+  await page
+    .locator('[data-tid="chat-title"], [data-tid="chat-title-avatar"], [data-tid^="participant-"]')
+    .first()
+    .waitFor({ state: 'visible', timeout: 30_000 })
+    .catch(() => {});
+
+  if (!(await chatIsOpen(page))) {
+    return {
+      error: `the chat with ${seedEmail} did not open. Check that the e-mail exists in the tenant: the deep link does not complain about a nonexistent e-mail, it just loads nothing.`,
+    };
+  }
+
+  if (!(await openProfileCard(page, config, step, cardState))) {
+    const candidates = await inspectHeader(page);
+    step('no strategy opened the card. Clickable elements at the top of the screen:');
+    for (const c of candidates.slice(0, 18)) {
+      step(`   <${c.tag}> data-tid=${c.tid ?? '-'} aria-label=${c.label ?? '-'}`);
+    }
+    return {
+      error: 'could not open the profile card. The list above shows what was clickable: the right trigger is among them.',
+      candidates,
+    };
+  }
+
+  timing.start = Date.now() - startT;
+
+  /** Is the card on screen showing `name` on the Organização tab? */
+  const focusIs = async (name) => {
+    if (!(await ensureOrgTab(page))) return false;
+    const now = await page.evaluate(readOrgPanel).catch(() => undefined);
+    return Boolean(now?.focus?.name) && isSamePerson(now.focus.name, name);
+  };
+
+  /**
+   * Puts the card back on the last node of `path` after Teams lost its stack.
+   *
+   * Reopening only the seed used to end the branch for every node below level
+   * 0: each manager on the way up found no "back" either, so a single loss
+   * dropped the whole subtree under the seed's direct report. Here the node
+   * itself is reached again, so only the hop that failed is paid for.
+   */
+  async function returnTo(path) {
+    for (const anchor of recoveryAnchors(path)) {
+      if (shouldStop()) return false;
+      const opened =
+        anchor === 0
+          ? await reopenSeed(page, config, seedEmail, step, cardState, seedFocus)
+          : await openByEmail(page, config, path[anchor].email, step, cardState);
+      if (!opened || !(await focusIs(path[anchor].name))) {
+        step(`   could not reopen ${path[anchor].name}'s card${anchor ? '; trying further up' : ''}`);
+        continue;
+      }
+
+      let reached = true;
+      for (const hop of path.slice(anchor + 1)) {
+        const button = hop.report && (await findButton(page, hop.report, step));
+        if (!button) {
+          reached = false;
+          break;
+        }
+        const focusBefore = await page.evaluate(FOCUS_IN_PAGE).catch(() => null);
+        await button.click({ timeout: 8000 }).catch(() => {});
+        await waitForFocusChange(page, focusBefore, focusPace.limit());
+        if (!(await focusIs(hop.name))) {
+          reached = false;
+          break;
+        }
+      }
+      if (reached) {
+        const hops = path.length - 1 - anchor;
+        step(`   back on ${path.at(-1).name} (from ${path[anchor].name}${hops ? `, ${hops} click(s) down` : ''})`);
+        return true;
+      }
+      step(`   lost the way down from ${path[anchor].name}`);
+    }
+    return false;
+  }
+
+  /**
+   * Reads the current panel and descends into the direct reports.
+   *
+   * `descend` separates "this branch continues" from "I opened the profile just
+   * to get the data". The starting person's managers and peers fall in the
+   * second case: they go into the graph, but do not open new branches.
+   *
+   * `origin` says where we came from: the manager whose list brought us here
+   * and the key his panel recorded for this person. If the e-mail reveals
+   * another person, that is where the wrong edge is corrected.
+   *
+   * `trail` is the path from the seed to the manager, and `openedBy` the entry
+   * of his panel that opened this person: what `returnTo` replays when Teams
+   * loses its own "back".
+   */
+  async function visit(depth, descend = true, origin = undefined, trail = [], openedBy = undefined) {
+    if (shouldStop() || isFull()) return;
+
+    // Before reading: open what the interface collapsed, otherwise the reading lies.
+    await timed('lists', () => expandLists(page, step));
+
+    const reading = await page.evaluate(readOrgPanel).catch(() => undefined);
+    if (!reading?.focus) {
+      step('panel without a person in focus, going back');
+      return;
+    }
+
+    if (depth === 0 && !seedFocus) {
+      seedFocus = (await page.evaluate(FOCUS_IN_PAGE).catch(() => null)) ?? undefined;
+    }
+
+    // If we are not going to descend from here, there is no reason to go back
+    // to the Organização tab after reading the details: it saves a click and a wait.
+    const needsOrgTab = (descend && depth < maxDepth) || (full && depth === 0);
+
+    // Enrichment: the card's other tabs bring e-mail and phone, which the org
+    // chart panel does not have. It comes BEFORE deciding who this person is,
+    // because the e-mail is the only tiebreaker we have between two namesakes;
+    // while it arrived afterwards, the second "Silva, Joao" was discarded as a
+    // repeat without ever being compared with the first.
+    // Profile already read in a previous crawl, with an e-mail in the graph:
+    // reopening the tabs to reread the same data is the most expensive step of
+    // the crawl, and the second run was paying that price in full again. A
+    // name already known as ambiguous does not take the shortcut: there the
+    // e-mail is what needs checking.
+    const likelyKey = keyOf(reading.focus.name);
+    const known = graph.people[likelyKey];
+    const alreadyRead = Boolean(known?.email && known?.crawledAt) && !graph.homonimos?.[likelyKey];
+
+    let details;
+    if (alreadyRead) {
+      step(`   ${reading.focus.name} was already read in a previous crawl; I did not reopen the tabs`);
+    } else {
+      details = await timed('details', () =>
+        collectDetails(page, step, needsOrgTab, reading.focus.name).catch(() => undefined),
+      );
+    }
+
+    // Is the card left on screen really this person's? When the click fails,
+    // the previous card stays open and everything on it (e-mail, phone, area)
+    // would end up in the profile of someone who was never opened. In the CSV
+    // this showed up as the e-mail of whoever ran the crawl filling the
+    // "manager" column for half the organization.
+    if (details?.scope === 'document') {
+      step('   could not find the profile card on screen; read the whole page and checked everything by name');
+    }
+    if (details?.name && !isSamePerson(reading.focus.name, details.name)) {
+      step(`   the open card was ${details.name}'s, not ${reading.focus.name}'s; ignored that data`);
+      details = undefined;
+    }
+
+    const fromCard = details ? mapFields(details.fields) : undefined;
+    const fromLines = details ? classifyLines(details.lines, reading.focus.name) : undefined;
+    const email = details ? pickEmail(reading.focus.name, details.emails) : undefined;
+
+    // An empty field with a reason on screen is worth more than a field filled
+    // with someone else's address. We only say so when there was an e-mail and
+    // it was rejected.
+    if (details && !email && details.emails.length) {
+      step(`   the e-mail on screen does not look like ${reading.focus.name}'s; left it blank`);
+    }
+
+    const identity = resolveIdentity(graph, { name: reading.focus.name, email });
+    const key = identity.key;
+
+    if (visited.has(key)) {
+      step(`   ${reading.focus.name} was already read in this crawl`);
+      return;
+    }
+    visited.add(key);
+    visitedCount++;
+
+    if (identity.collision) {
+      namesakes++;
+      step(`   WARNING: another person named ${reading.focus.name}. Separating the two.`);
+    }
+
+    // Which of the direct reports were already in the graph under ANOTHER
+    // manager. It has to be read before recording the reading: applyRelation
+    // overwrites managerKey, and afterwards the change could no longer be
+    // noticed, and it is one of the two signs that two equal names may be two
+    // people.
+    const previousManager = new Map();
+    for (const p of reading.directReports ?? []) {
+      const k = keyOf(p.name);
+      if (graph.people[k]?.managerKey !== undefined) previousManager.set(k, graph.people[k].managerKey);
+    }
+
+    const summary = recordReading(graph, reading, key);
+    upsertPerson(graph, { key, crawledAt: new Date().toISOString(), depth: depth });
+
+    if (identity.collision) {
+      markNamesakes(graph, key, identity.siblings);
+      // The manager's panel recorded the edge with the name's key, not knowing
+      // there were two people in it. Now we know which is which.
+      if (origin) {
+        reassignReport(graph, {
+          managerKey: origin.managerKey,
+          from: identity.nameKey,
+          to: key,
+          exclusive: origin.exclusive,
+        });
+      }
+    }
+    // A name already known as ambiguous and with no e-mail to break the tie: it
+    // goes into the graph, but flagged. Better a node with declared doubt than
+    // a guess.
+    if (identity.ambiguous) upsertPerson(graph, { key, identidadeIncerta: true });
+
+    await timed('photos', () => collectPhotos(page, graph, reading, step, key).catch(() => 0));
+
+    if (details) {
+      // The label/value pairs rule; the line heuristics are only a fallback.
+      upsertPerson(graph, {
+        key,
+        crawledAt: new Date().toISOString(),
+        depth: depth,
+        email,
+        phone: fromCard.phone ?? details.phones[0],
+        phoneLabel: fromCard.phoneLabel,
+        jobTitle: fromCard.jobTitle ?? reading.focus.jobTitle ?? fromLines.jobTitle,
+        department: fromCard.department ?? fromLines.department,
+        officeLocation: fromCard.officeLocation ?? fromLines.officeLocation,
+        outrosEmails: details.emails.length > 1 ? details.emails : undefined,
+        // Everything the card shows that has no field of its own goes here.
+        campos: Object.keys(fromCard.extras).length ? fromCard.extras : undefined,
+      });
+    }
+
+    saveGraph(graph);
+
+    onProgress({
+      type: 'found',
+      label: reading.focus.name,
+      people: summary.people,
+      reports: reading.directReports.length,
+    });
+    // A truncated peers list is not a loss: it does not go into the org chart.
+    // Warning about it led people to think hierarchy was missing when it was not.
+    for (const warning of reading.truncated ?? []) {
+      if (/trabalha(ndo|m) com|working with/i.test(warning)) continue;
+      if (/gerente|pessoa/i.test(warning)) truncated.add(warning);
+    }
+
+    // Direct reports descend the tree. Managers and peers, in full mode, are
+    // visited only to fill in their data, without opening new branches, or the
+    // crawl would grow out of control.
+    const toVisit = [];
+    if (descend && depth < maxDepth) {
+      for (const p of reading.directReports) toVisit.push({ person: p, descends: true });
+    }
+    // Managers yes, peers no: a manager is part of the reporting chain, a
+    // "person who works with" is part of no structure. Opening each peer's
+    // profile cost a whole cycle of clicks per person who then did not even
+    // make it into the org chart.
+    if (full && depth === 0) {
+      for (const p of reading.managers) toVisit.push({ person: p, descends: false });
+    }
+    if (toVisit.length === 0) return;
+
+    // Where this node sits, for finding the way back to it. The e-mail is what
+    // lets the deep link reopen it directly; an earlier crawl's counts too.
+    const here = {
+      name: reading.focus.name,
+      email: depth === 0 ? seedEmail : (email ?? graph.people[key]?.email),
+      report: openedBy,
+    };
+    const path = [...trail, here];
+
+    // How many entries of the direct reports list share the same name. Two is
+    // the hardest case: two namesakes under the SAME manager.
+    const inList = new Map();
+    for (const p of reading.directReports ?? []) {
+      const k = keyOf(p.name);
+      inList.set(k, (inList.get(k) ?? 0) + 1);
+    }
+
+    for (const { person: report, descends } of toVisit) {
+      if (shouldStop() || isFull()) return;
+      if (!report.openSelector && !report.openLabel) continue;
+
+      const childKey = keyOf(report.name);
+      const repeatedInList = descends && (inList.get(childKey) ?? 0) > 1;
+      const changedManager = previousManager.has(childKey) && previousManager.get(childKey) !== key;
+
+      // An already visited name is only worth reopening when there is reason to
+      // suspect it is another person. Without this check, the second namesake
+      // was discarded here, before any e-mail existed to compare them.
+      if (visited.has(childKey)) {
+        const suspicious = repeatedInList || changedManager;
+        if (!suspicious || !canRecheck(childKey)) continue;
+        step(`   ${report.name} appeared before; checking whether it is the same person`);
+      }
+
+      step(`${descends ? 'level ' + (depth + 1) : 'details'}: opening the profile of ${report.name}`);
+
+      const button = await findButton(page, report, step);
+      if (!button) {
+        step(`   ${report.name}'s button vanished from the screen, skipping`);
+        // What the page held at that moment: a copy that exists but is hidden,
+        // no copy at all, or another profile on screen (the "back" did not
+        // land). Each one has a different fix, and guessing cost two rounds.
+        const seen = await page
+          .evaluate((label) => {
+            const all = Array.from(document.querySelectorAll('[aria-label]')).filter(
+              (el) => el.getAttribute('aria-label') === label,
+            );
+            const shown = all.filter((el) => {
+              const r = el.getBoundingClientRect();
+              return r.width > 2 && r.height > 2;
+            });
+            return { all: all.length, shown: shown.length };
+          }, report.openLabel ?? '')
+          .catch(() => null);
+        const onScreen = await page.evaluate(FOCUS_IN_PAGE).catch(() => null);
+        step(
+          `   (${seen?.all ?? '?'} with that label in the page, ${seen?.shown ?? '?'} visible; ` +
+            `profile on screen: ${onScreen ?? 'none'})`,
+        );
+        skipped++;
+        continue;
+      }
+
+      const focusBefore = await page.evaluate(FOCUS_IN_PAGE).catch(() => null);
+      await timed('navigation', async () => {
+        await button.click({ timeout: 8000 }).catch(() => {});
+        const t0 = Date.now();
+        let switched = await waitForFocusChange(page, focusBefore, focusPace.limit());
+        // Extension only: the verified step failed, so retry it once with trusted clicks.
+        if (!switched && (await escalateClicks(page, step))) {
+          await button.click({ timeout: 8000 }).catch(() => {});
+          switched = await waitForFocusChange(page, focusBefore, focusPace.limit());
+        }
+        recordSwitch(Date.now() - t0, switched);
+        if (switched) focusPace.record(Date.now() - t0);
+      });
+
+      // Switching profile usually resets the tab to "Visao geral".
+      if (await ensureOrgTab(page)) {
+        // The origin only follows the direct reports: it is the one edge this
+        // panel states without ambiguity, and therefore the only one we know
+        // how to correct.
+        const childOrigin = descends ? { managerKey: key, exclusive: !repeatedInList } : undefined;
+        await visit(depth + 1, descends, childOrigin, path, report);
+      } else {
+        step(`   the Organização tab did not open for ${report.name}`);
+      }
+
+      // The click may never have left this node: the switch timed out and the
+      // child's visit read us again. Pressing "back" then would leave it.
+      if (await focusIs(here.name)) continue;
+
+      const goBack = page.getByLabel(BACK_BUTTON).filter({ visible: true }).first();
+      if (await goBack.isVisible().catch(() => false)) {
+        await timed('navigation', async () => {
+          const focusBeforeBack = await page.evaluate(FOCUS_IN_PAGE).catch(() => null);
+          await goBack.click({ timeout: 5000 }).catch(() => {});
+          const backT = Date.now();
+          const wentBack = await waitForFocusChange(page, focusBeforeBack, focusPace.limit());
+          recordSwitch(Date.now() - backT, wentBack);
+          if (!wentBack) step('   "back" did not change the profile on screen');
+          if (wentBack) focusPace.record(Date.now() - backT);
+        });
+        // The next button is looked for on THIS panel, so "back" landing on
+        // another profile (or several levels up) has to be caught here.
+        if (await focusIs(here.name)) continue;
+        step(`   "back" did not land on ${here.name}; finding the way back`);
+      } else {
+        step(`   no "Voltar ao perfil anterior"; finding the way back to ${here.name}`);
+      }
+
+      // Teams lost its stack. Ending the branch here dropped every report still
+      // left on this node AND on each manager above it, since none of them had a
+      // "back" either: one loss cost the seed's whole subtree. Getting back onto
+      // this node keeps the loss to the hop that failed.
+      if (!(await timed('recovery', () => returnTo(path)))) {
+        // Whoever was left behind is not a detail -- in a crawl with no level
+        // limit it can be a whole directorate, so we count it to warn at the end.
+        step(`   could not get back to ${here.name}; ending this branch`);
+        lostBranches++;
+        return;
+      }
+      recovered++;
+    }
+  }
+
+  await visit(0);
+  saveGraph(graph);
+
+  return {
+    visited: visitedCount,
+    total: Object.keys(graph.people).length,
+    truncated: [...truncated],
+    limitReached,
+    lostBranches,
+    recovered,
+    namesakes,
+    unverifiedNamesakes: rechecksDenied,
+    skipped,
+    timing: { ...timing, total: Date.now() - startedAt },
+    switches,
+    // Triggers that were tried several times and never opened anything.
+    // Removing them from the configuration saves their time in EVERY future
+    // crawl -- and without this list there was no way to know which they were.
+    uselessTriggers: [...cardState.stats.entries()]
+      .filter(([, e]) => e.successes === 0 && e.attempts >= 3)
+      .map(([selector, e]) => ({ selector, attempts: e.attempts })),
+  };
+}

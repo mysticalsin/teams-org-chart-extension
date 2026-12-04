@@ -1,0 +1,149 @@
+/*
+ * Makes the v0.3.1 UI (app.js) believe the local server is still there.
+ *
+ * app.js talks to /api/... with fetch and to /api/progress with EventSource. In
+ * the extension there is no server: this script (a classic script, loaded
+ * BEFORE app.js so it is in place when app.js runs) answers those calls from
+ * router.js in the same page. Everything else goes to the original fetch.
+ *
+ * It is a classic script, not a module, because app.js is one too and the order
+ * of two classic scripts is guaranteed; the router is loaded with a dynamic
+ * import(), which is allowed from a classic script and keeps this file small.
+ */
+(function () {
+  'use strict';
+
+  var realFetch = typeof window.fetch === 'function' ? window.fetch.bind(window) : undefined;
+  var RealEventSource = window.EventSource;
+
+  /* The loader is replaceable only so the tests can hand in a router built with
+     fakes; in the extension nobody sets it. */
+  var load =
+    window.__routerLoader ||
+    function () {
+      return import('./router.js').then(function (module) {
+        return module.createDefaultRouter();
+      });
+    };
+
+  var router;
+  // Requests made before the router has loaded simply wait on this promise.
+  var ready = Promise.resolve()
+    .then(load)
+    .then(function (loaded) {
+      router = loaded;
+      return loaded;
+    });
+  // A failed load is reported to each caller below; this keeps it from also
+  // surfacing as an unhandled rejection.
+  ready.catch(function () {});
+
+  /** The URL as a URL object when it is one of ours (same origin, under /api/), else null. */
+  function apiUrl(input) {
+    try {
+      var raw = typeof input === 'string' ? input : input && input.url ? input.url : String(input);
+      var url = new URL(raw, window.location.href);
+      return url.origin === window.location.origin && url.pathname.indexOf('/api/') === 0 ? url : null;
+    } catch (error) {
+      return null;
+    }
+  }
+
+  function toResponse(result) {
+    var type = String((result.headers && result.headers['Content-Type']) || '');
+    // The CSV leaves as a Blob, like a download would, so the UI can treat it as a file.
+    var body = /^text\/csv/i.test(type) ? new Blob([result.body], { type: type }) : result.body;
+    return new Response(body, { status: result.status, headers: result.headers });
+  }
+
+  window.fetch = function (input, init) {
+    var url = apiUrl(input);
+    if (!url) return realFetch(input, init);
+
+    var method = String((init && init.method) || (input && input.method) || 'GET').toUpperCase();
+
+    /* chrome.permissions.request only works inside the user gesture that started
+       the click, and that gesture is gone after the first await. So it is asked
+       here, synchronously, before anything below waits for the router. */
+    if (method === 'POST' && url.pathname === '/api/crawl' && router) router.preflightPermission();
+
+    var body = init && typeof init.body === 'string' ? init.body : undefined;
+    return ready.then(function (loaded) {
+      return loaded.handle({ method: method, path: url.pathname + url.search, body: body }).then(toResponse);
+    });
+  };
+
+  /**
+   * The /api/progress stream: the real server replays everything that already
+   * happened and then pushes new events as unnamed `data:` messages, so this only
+   * ever fires 'message' (server.js uses no named events).
+   */
+  function FakeEventSource(url) {
+    var self = this;
+    var listeners = { message: [], error: [], open: [] };
+    var unsubscribe = null;
+    var closed = false;
+
+    self.url = url;
+    self.readyState = 0; // CONNECTING
+    self.onmessage = null;
+    self.onerror = null;
+    self.onopen = null;
+    self.CONNECTING = 0;
+    self.OPEN = 1;
+    self.CLOSED = 2;
+
+    function fire(type, event) {
+      var handler = self['on' + type];
+      if (typeof handler === 'function') handler.call(self, event);
+      listeners[type].slice().forEach(function (listener) {
+        listener.call(self, event);
+      });
+    }
+
+    self.addEventListener = function (type, listener) {
+      if (listeners[type]) listeners[type].push(listener);
+    };
+    self.removeEventListener = function (type, listener) {
+      if (!listeners[type]) return;
+      listeners[type] = listeners[type].filter(function (l) {
+        return l !== listener;
+      });
+    };
+    self.close = function () {
+      closed = true;
+      self.readyState = 2;
+      if (unsubscribe) unsubscribe();
+      unsubscribe = null;
+    };
+
+    ready.then(
+      function (loaded) {
+        if (closed) return;
+        self.readyState = 1;
+        fire('open', { type: 'open' });
+        unsubscribe = loaded.subscribe(function (event) {
+          if (closed) return;
+          fire('message', { type: 'message', data: JSON.stringify(event), origin: window.location.origin });
+        });
+      },
+      function () {
+        if (closed) return;
+        self.readyState = 2;
+        fire('error', { type: 'error' });
+      },
+    );
+  }
+
+  window.EventSource = function (url, options) {
+    var parsed = apiUrl(url);
+    if (parsed && parsed.pathname === '/api/progress') return new FakeEventSource(url);
+    return new RealEventSource(url, options);
+  };
+
+  // Closing the panel during a crawl stops it (DESIGN section 2). Best effort: if
+  // this does not finish, the lock goes stale after 30 s and the next crawl takes over.
+  window.addEventListener('pagehide', function () {
+    if (router) router.shutdown();
+  });
+})();
