@@ -1,0 +1,110 @@
+===========================================================================
+  TEAMS ORG CHART
+  How to use - read these two pages before clicking anything
+===========================================================================
+
+  1. EXTRACT THE FOLDER FIRST
+
+     Windows: right-click the .zip -> "Extract All..." -> confirm
+     Mac:     double-click the .zip
+
+     Running from inside the zip does not work. The program warns you if
+     you try.
+
+
+  2. OPEN THE EXTRACTED FOLDER AND CLICK THE RIGHT FILE
+
+     Windows: start.bat
+     Mac:     start.command
+
+     On the Mac, the FIRST time use right-click -> "Open" -> "Open".
+     A plain double-click may show "from an unidentified developer" and
+     refuse. That is the Mac being suspicious of anything that came from
+     the internet, not a problem with the program.
+
+     On recent versions of macOS the right-click -> "Open" shortcut may
+     no longer be offered. If the Mac still refuses, do one of these:
+
+       a) Open System Settings -> Privacy & Security, scroll down to
+          the message about start.command and click "Open Anyway".
+          Then open start.command again and confirm.
+
+       b) Open Terminal, type "cd " (with the space), drag the
+          extracted folder into the window, press Enter, and then run:
+            bash start.command
+
+     Either way, this is needed only the first time.
+
+     On Windows, if a blue "Windows protected your PC" screen appears,
+     click "More info" -> "Run anyway". Same thing.
+
+
+  3. THE FIRST TIME IS SLOW. THE OTHERS ARE NOT.
+
+     The first run installs whatever is missing on the machine (Node.js and
+     Google Chrome) and downloads the dependencies: 2 to 5 minutes. After
+     that, it opens in seconds.
+
+     If something cannot be installed automatically -- it happens on
+     machines with an IT policy -- the window STOPS and writes exactly what
+     to do. Read the message: it was written to be followed, not to be
+     forwarded.
+
+
+  4. THE APP OPENS BY ITSELF IN THE BROWSER
+
+     If it does not open, type:  http://localhost:4173
+
+     To quit: close the black window.
+
+
+  5. ONE COMPANY PER CLIENT
+
+     On the home screen, create the company ("Contoso", "Fabrikam", the
+     client's name) and sign in with YOUR account for that client when
+     Chrome opens. Each company keeps its own saved login: you do this once
+     per client and never again. Switching clients on the screen does not
+     ask for a password again.
+
+     Do not mix clients in the same company - the org chart gets scrambled
+     and there is no way to separate it afterwards.
+
+
+  6. WHERE THE DATA STAYS
+
+     Everything the tool collects stays on YOUR machine, inside the data/
+     folder, and nothing is sent anywhere. There is no server, no account,
+     no API key: the tool reads Teams through your own already signed-in
+     session, as if you were browsing.
+
+     Since these are the names, e-mails and phone numbers of colleagues,
+     treat the folder the way you would treat the equivalent spreadsheet:
+     do not send it by e-mail, do not push it to a repository, do not pass
+     it on.
+
+     To delete everything for one client, delete its folder in
+     data/companies/ and the folder of the same name in .session/.
+     Or run, in a terminal inside this folder:  npm run clean
+     By default that deletes the active company; use
+     npm run clean -- --company <slug>  for another one, or
+     npm run clean -- --all  for everything.
+
+
+  7. SOMETHING WENT WRONG?
+
+     Send to whoever gave you the tool:
+       - the whole black window (the error text is there)
+       - the file data/companies/<client>/app.log
+
+     Do not send org.json or screenshots of the org chart: they are
+     people's data.
+
+
+  8. UPGRADING FROM THE PREVIOUS VERSION?
+
+     The ZIP folder is now called teams-org-chart (it used to be
+     organograma-teams). Once, move the data/ and .session/ folders from
+     the old folder into the new one, so you keep your companies and your
+     saved logins.
+
+===========================================================================

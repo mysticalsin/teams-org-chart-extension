@@ -1,0 +1,9 @@
+node_modules/
+data/
+.session/
+dist/
+*.csv
+!legacy/examples/*.csv
+!test/fixtures/*.csv
+*.xlsx
+.DS_Store

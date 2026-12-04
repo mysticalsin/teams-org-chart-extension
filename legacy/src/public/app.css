@@ -1,0 +1,854 @@
+
+:root {
+  color-scheme: light dark;
+  --paper: #f5f4fa;
+  --card: #ffffff;
+  --ink: #1b1a2e;
+  --muted: #6b6a85;
+  --rail: #d8d5ea;
+  --accent: #5b5fc7;
+  --accent-ink: #ffffff;
+  --thread: #c2601a;
+  --thread-soft: #f6e6d6;
+  --match: #0f8a6a;
+  --danger: #b3261e;
+  --shadow: 0 1px 2px rgba(27, 26, 46, .06);
+  --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  --sans: ui-sans-serif, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #14131f;
+    --card: #1c1b2b;
+    --ink: #ecebf6;
+    --muted: #8f8daa;
+    --rail: #302e48;
+    --accent: #9296ee;
+    --accent-ink: #14131f;
+    --thread: #f0a05c;
+    --thread-soft: #33261a;
+    --match: #3ddCa5;
+    --danger: #f2b8b5;
+    --shadow: none;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--sans);
+  font-size: 15px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+.wrap { max-width: 940px; margin: 0 auto; padding: 40px 20px 96px; }
+
+.eyebrow {
+  font-family: var(--mono);
+  font-size: 11px;
+  letter-spacing: .18em;
+  text-transform: uppercase;
+  color: var(--accent);
+  margin: 0 0 14px;
+}
+h1 {
+  font-family: var(--mono);
+  font-size: clamp(28px, 6vw, 44px);
+  font-weight: 600;
+  letter-spacing: -.02em;
+  margin: 0 0 6px;
+}
+.sub { color: var(--muted); margin: 0 0 24px; font-size: 14px; }
+/* Before the first crawl these blocks have no content. Without this, their border
+   and margin drew a stray line in the middle of the page. */
+.sub:empty, .stats:empty, .run__now:empty { display: none; }
+
+/* --- crawl panel (live mode only) -------------------------------------- */
+.panel {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+  padding: 16px;
+  margin: 0 0 16px;
+  background: var(--card);
+  border: 1px solid var(--rail);
+  border-radius: 12px;
+  box-shadow: var(--shadow);
+}
+.field { display: flex; flex-direction: column; gap: 5px; flex: 1 1 240px; min-width: 0; }
+.field--narrow { flex: 0 0 92px; }
+/* Wide enough for the label to fit on one line: split in two, it pushed the
+   field down and misaligned the whole form row. */
+.field--levels { flex: 0 0 158px; }
+.field label {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  letter-spacing: .12em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+input[type="text"], input[type="search"], select {
+  width: 100%;
+  padding: 10px 12px;
+  font: inherit;
+  color: inherit;
+  background: var(--paper);
+  border: 1px solid var(--rail);
+  border-radius: 8px;
+}
+select { font-family: var(--mono); }
+input:focus-visible, select:focus-visible, .search:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  border-color: transparent;
+}
+.btn {
+  padding: 10px 16px;
+  font: inherit;
+  font-weight: 550;
+  border-radius: 8px;
+  border: 1px solid var(--rail);
+  background: var(--card);
+  color: var(--ink);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.btn--primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.btn:disabled { opacity: .5; cursor: not-allowed; }
+.btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* The two options used to be two lines of small uppercase text, the same size
+   as everything else: nobody read them, and the second one DELETES the org chart.
+   Now each has a title and its consequence written beside it. */
+.options {
+  flex: 1 1 100%;
+  display: grid;
+  gap: 10px;
+  padding: 12px 14px;
+  background: var(--paper);
+  border: 1px solid var(--rail);
+  border-radius: 10px;
+}
+.check {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 9px;
+  align-items: start;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--muted);
+  cursor: pointer;
+}
+.check input { margin: 2px 0 0; }
+.check b { color: var(--ink); font-weight: 550; }
+.help {
+  flex: 1 1 100%;
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+/* --- "an org chart already exists here" bar ---------------------------- */
+/* After the first crawl, the whole form only pushed the result below the
+   fold. It becomes this line, and comes back with one click. */
+.summary {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 16px;
+  margin: 0 0 16px;
+  background: var(--card);
+  border: 1px solid var(--rail);
+  border-radius: 12px;
+  box-shadow: var(--shadow);
+}
+.summary__text { flex: 1 1 200px; font-size: 13.5px; color: var(--muted); }
+.summary__text b { color: var(--ink); font-weight: 550; }
+.summary[hidden], .panel[hidden], .run[hidden] { display: none; }
+
+/* --- crawl progress ---------------------------------------------------- */
+/* The progress used to be just a scrolling wall of text. What the person wants
+   to know all the time -- is it moving? for how long? on whom? -- was hidden
+   in the middle of it, and scrolled out of sight with every new line. */
+.run {
+  margin: 0 0 20px;
+  padding: 14px 16px;
+  background: var(--card);
+  border: 1px solid var(--rail);
+  border-radius: 12px;
+  box-shadow: var(--shadow);
+}
+.run__top { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.run__state { font-weight: 550; font-size: 15px; }
+.run__state.good { color: var(--match); }
+.run__state.bad { color: var(--danger); }
+.run__time {
+  font-family: var(--mono);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  margin-left: auto;
+}
+.run__now {
+  margin: 8px 0 0;
+  font-size: 13.5px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.run__now b { color: var(--ink); font-weight: 550; }
+/* Blinks while a crawl is running: it is the "it did not freeze" signal that the
+   wall of text gave for free and the summary would lose. */
+.pulse {
+  width: 9px; height: 9px; border-radius: 50%;
+  background: var(--accent);
+  animation: pulse-anim 1.4s ease-in-out infinite;
+}
+.pulse[hidden] { display: none; }
+@keyframes pulse-anim { 0%, 100% { opacity: 1; } 50% { opacity: .25; } }
+@media (prefers-reduced-motion: reduce) { .pulse { animation: none; } }
+
+.show-details {
+  margin: 10px 0 0;
+  padding: 0;
+  font: inherit;
+  font-size: 12px;
+  font-family: var(--mono);
+  color: var(--muted);
+  background: none;
+  border: 0;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.show-details:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 4px; }
+
+.progress {
+  margin: 10px 0 0;
+  padding: 12px 14px;
+  max-height: 220px;
+  overflow-y: auto;
+  background: var(--paper);
+  border: 1px solid var(--rail);
+  border-radius: 10px;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 1.75;
+  color: var(--muted);
+}
+.progress b { color: var(--ink); font-weight: 550; }
+.progress .dim { opacity: .75; }
+.progress .bad { color: var(--danger); }
+.progress .good { color: var(--accent); }
+
+/* --- stats and filters ------------------------------------------------- */
+/* Loose numbers with 28px of space between them did not read as a set, and the
+   most important one (profiles not opened) did not stand out from the rest. */
+.stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(118px, 1fr));
+  gap: 1px;
+  margin: 0 0 20px;
+  padding: 0;
+  list-style: none;
+  background: var(--rail);
+  border: 1px solid var(--rail);
+  border-radius: 12px;
+  overflow: hidden;
+}
+.stats li { padding: 12px 14px; background: var(--card); }
+.stats div { font-family: var(--mono); font-size: 24px; font-weight: 600; letter-spacing: -.02em; line-height: 1.15; }
+.stats span {
+  display: block;
+  margin-top: 3px;
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: .1em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+/* What needs the attention of whoever reads the result, not just another number. */
+.stats li.attention div { color: var(--thread); }
+.stats li.attention { background: var(--thread-soft); }
+
+.toolbar { display: flex; gap: 10px; align-items: stretch; margin-bottom: 8px; }
+.search {
+  flex: 1;
+  min-width: 0;
+  padding: 11px 14px;
+  font: inherit;
+  color: inherit;
+  background: var(--card);
+  border: 1px solid var(--rail);
+  border-radius: 8px;
+  box-shadow: var(--shadow);
+}
+.hint { font-family: var(--mono); font-size: 11px; color: var(--muted); margin: 0 0 24px; letter-spacing: .04em; }
+
+/* --- view scope --------------------------------------------------------- */
+/* Searching for a person brought along their boss's boss's boss: the whole
+   chain up to the top comes for free from the Teams panel. The data stays
+   stored; what this bar controls is how much of it shows. */
+.focus {
+  display: flex;
+  align-items: center;
+  gap: 10px 14px;
+  flex-wrap: wrap;
+  margin: 0 0 10px;
+  padding: 9px 12px;
+  background: var(--card);
+  border: 1px solid var(--rail);
+  border-radius: 10px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.focus[hidden] { display: none; }
+.focus__who b { color: var(--ink); font-weight: 550; }
+.focus__modes { display: flex; flex-wrap: wrap; gap: 4px; }
+.focus__modes button {
+  padding: 5px 10px;
+  font: inherit;
+  font-size: 12px;
+  color: var(--muted);
+  background: var(--paper);
+  border: 1px solid var(--rail);
+  border-radius: 999px;
+  cursor: pointer;
+}
+.focus__modes button.active { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 550; }
+.focus__modes button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.focus__count { margin-left: auto; font-family: var(--mono); font-size: 11px; }
+/* A direct report that exists in the graph but is outside the cut. Without this,
+   someone's team would look smaller than it is — which is worse than showing too much. */
+.count--out { color: var(--muted); border-style: dashed; }
+
+/* --- tree -------------------------------------------------------------- */
+/* The vertical rails belong to each item, not to the <ul>. That way the
+   reporting line can light up segment by segment, without painting neighboring branches. */
+ul.tree, ul.children { list-style: none; margin: 0; padding: 0; }
+ul.children { margin-left: 19px; padding-left: 20px; }
+.node { position: relative; }
+.node.collapsed > ul.children { display: none; }
+.node.hidden { display: none; }
+
+ul.children > .node::before {
+  content: "";
+  position: absolute;
+  left: -20px;
+  top: 0;
+  bottom: 0;
+  width: 1.5px;
+  background: var(--rail);
+}
+ul.children > .node:last-child::before { bottom: auto; height: 23px; }
+
+.row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  width: fit-content;
+  max-width: 100%;
+  min-height: 46px;
+  padding: 5px 12px 5px 6px;
+  border-radius: 9px;
+  cursor: default;
+}
+ul.children > .node > .row::before {
+  content: "";
+  position: absolute;
+  left: -20px;
+  top: 23px;
+  width: 14px;
+  height: 1.5px;
+  background: var(--rail);
+}
+.row:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+.toggle {
+  flex: none;
+  width: 15px; height: 15px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  position: relative;
+}
+.toggle::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 0; height: 0;
+  border-left: 4.5px solid currentColor;
+  border-top: 3.5px solid transparent;
+  border-bottom: 3.5px solid transparent;
+  transform: rotate(90deg);
+  transition: transform .15s ease;
+}
+.node.collapsed > .row > .toggle::before { transform: rotate(0deg); }
+.toggle--leaf::before { display: none; }
+.toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+.avatar--photo { background-size: cover; background-position: center; border-color: var(--rail); }
+.avatar {
+  flex: none;
+  width: 30px; height: 30px;
+  display: grid; place-items: center;
+  border-radius: 50%;
+  background: var(--card);
+  border: 1px solid var(--rail);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  letter-spacing: .04em;
+  color: var(--muted);
+}
+.who { min-width: 0; display: flex; flex-direction: column; }
+.name { font-weight: 550; letter-spacing: -.005em; line-height: 20px; }
+.detail {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 16px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* Contact on its own line: with a thousand lines on screen, mixing job title and
+   phone in the same text becomes an unreadable wall. */
+.contact {
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 15px;
+  color: var(--muted);
+  opacity: .78;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.count {
+  margin-left: 4px;
+  flex: none;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--muted);
+  background: var(--card);
+  border: 1px solid var(--rail);
+  border-radius: 20px;
+  padding: 1px 8px;
+}
+/* How many people exist below, across all levels: it is the number that
+   answers "does this person have a big team?", so it gets the highlight color. */
+.count--total { color: var(--accent); border-color: var(--accent); }
+/* Profile the crawl did not open: we do not know whether they have direct reports. Dashed
+   because the absence of a number here does not mean the absence of a team. */
+.count--uncertain { border-style: dashed; }
+.count--namesake { color: var(--thread); border-color: currentColor; }
+
+/* --- the lit reporting line: the signature element ---------------------
+   "lit" = someone in the chain up to the top; the rail lights up only to the height of
+   the row itself. "thru" = a sibling above in the same column, which the line passes
+   through to get there. Together, the path to the root becomes one continuous line. */
+ul.children > .node.thru::before { background: var(--thread); }
+ul.children > .node.lit::before { background: linear-gradient(var(--thread) 23px, var(--rail) 23px); }
+ul.children > .node.lit > .row::before { background: var(--thread); }
+.node.lit > .row .name { color: var(--thread); }
+.node.lit > .row .avatar { border-color: var(--thread); color: var(--thread); }
+.node.target > .row { background: var(--thread-soft); }
+
+/* --- force graph -------------------------------------------------------- */
+.views { display: flex; gap: 0; border: 1px solid var(--rail); border-radius: 8px; overflow: hidden; flex: none; }
+.views button {
+  padding: 0 14px;
+  font: inherit;
+  font-size: 13px;
+  border: 0;
+  background: var(--card);
+  color: var(--muted);
+  cursor: pointer;
+}
+.views button.active { background: var(--accent); color: var(--accent-ink); font-weight: 550; }
+.views button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+
+.stage {
+  position: relative;
+  height: 64vh;
+  min-height: 420px;
+  margin-bottom: 10px;
+  border: 1px solid var(--rail);
+  border-radius: 12px;
+  background: var(--card);
+  overflow: hidden;
+}
+#graph-canvas { display: block; width: 100%; height: 100%; cursor: grab; touch-action: none; }
+#graph-canvas.dragging { cursor: grabbing; }
+
+.node-panel {
+  position: absolute;
+  right: 10px;
+  top: 10px;
+  width: 286px;
+  max-height: calc(100% - 20px);
+  overflow-y: auto;
+  padding: 13px 15px;
+  background: var(--paper);
+  border: 1px solid var(--rail);
+  border-radius: 10px;
+  font-size: 13px;
+  line-height: 1.45;
+}
+.node-panel h3 { margin: 0; font-size: 14.5px; letter-spacing: -.01em; }
+.node-panel .portrait {
+  display: block;
+  width: 54px; height: 54px;
+  border-radius: 50%;
+  object-fit: cover;
+  margin: 0 0 8px;
+  border: 1px solid var(--rail);
+}
+.node-panel .title { color: var(--muted); font-size: 12.5px; }
+/* The label column has a CEILING, instead of fitting its content.
+   The width of a grid column applies to all rows: a single long label
+   -- and the extra fields come from the Teams card, with no size we
+   control -- stretched the left column until only a sliver was left for the
+   value. Since the value may break anywhere, it shrank to one
+   letter per line instead of complaining. */
+.node-panel dl { margin: 11px 0 0; display: grid; grid-template-columns: minmax(0, 92px) minmax(0, 1fr); gap: 5px 10px; align-items: baseline; }
+.node-panel dt { font-family: var(--mono); font-size: 9.5px; letter-spacing: .1em; text-transform: uppercase; color: var(--muted); overflow-wrap: anywhere; }
+.node-panel dd { margin: 0; min-width: 0; font-size: 12.5px; overflow-wrap: anywhere; }
+.node-panel a { color: var(--accent); }
+/* The two directions of the hierarchy, named. "reports to" sits above the data,
+   "leads" above the team — the same pair of words that is written on the
+   graph's links, so there are not two vocabularies for the same thing. */
+.node-panel .direction {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin: 11px 0 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+.node-panel .direction span {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  letter-spacing: .12em;
+  text-transform: uppercase;
+  color: var(--thread);
+}
+.node-panel .direction button {
+  padding: 0;
+  font: inherit;
+  font-weight: 550;
+  color: var(--ink);
+  background: none;
+  border: 0;
+  cursor: pointer;
+  text-align: left;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.node-panel .direction button:hover { color: var(--thread); }
+.node-panel .direction--down { margin-top: 14px; }
+.node-panel .list { margin: 6px 0 0; padding: 0; list-style: none; }
+.node-panel .list button {
+  width: 100%; text-align: left; padding: 3px 0;
+  background: none; border: 0; color: var(--ink); font: inherit; font-size: 12.5px; cursor: pointer;
+}
+.node-panel .list button:hover { color: var(--thread); }
+.node-panel .notice { margin: 10px 0 0; font-size: 12px; line-height: 1.4; color: var(--thread); }
+.node-panel .close { position: absolute; right: 8px; top: 6px; background: none; border: 0; color: var(--muted); font-size: 17px; cursor: pointer; line-height: 1; }
+
+.tip { position: absolute; left: 12px; bottom: 10px; font-family: var(--mono); font-size: 10.5px; color: var(--muted); pointer-events: none; }
+.legend {
+  display: flex; flex-wrap: wrap; gap: 4px 16px;
+  margin: 0 0 22px; padding: 0; list-style: none;
+  font-family: var(--mono); font-size: 10.5px; color: var(--muted);
+}
+/* The display:flex above beats the browser's [hidden], so the graph legend
+   kept showing in the tree. It has to be stated explicitly. */
+.legend[hidden] { display: none; }
+.legend li { display: flex; align-items: center; gap: 6px; }
+.legend i { width: 9px; height: 9px; border-radius: 50%; display: block; }
+.legend .found { background: var(--match); }
+.legend .manager { background: var(--accent); }
+.legend .person { background: var(--muted); }
+.legend .chain { background: var(--thread); }
+
+.empty { font-family: var(--mono); font-size: 13px; color: var(--muted); }
+footer {
+  margin-top: 44px; padding-top: 18px;
+  border-top: 1px solid var(--rail);
+  font-family: var(--mono); font-size: 11px; color: var(--muted); letter-spacing: .03em;
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+@media (max-width: 560px) {
+  .detail, .count { display: none; }
+  ul.children { margin-left: 12px; padding-left: 14px; }
+  .field--narrow, .field--levels { flex: 1 1 92px; }
+}
+
+/* ======================================================================
+   Data layer: indicators, treemap and matrix.
+   Reuses the color tokens from the rest of the page, so both themes
+   (light and dark) apply here with no extra rule.
+   ====================================================================== */
+
+.data { margin: 18px 0 8px; }
+.data .none { font-family: var(--mono); font-size: 13px; color: var(--muted); }
+
+.cards {
+  list-style: none; margin: 0 0 18px; padding: 0;
+  display: grid; gap: 1px; background: var(--rail);
+  border: 1px solid var(--rail); border-radius: 10px; overflow: hidden;
+  grid-template-columns: repeat(auto-fit, minmax(132px, 1fr));
+}
+.cards li { padding: 12px 14px; background: var(--card); }
+.cards div { font-family: var(--mono); font-size: 24px; font-weight: 600; letter-spacing: -.02em; line-height: 1.15; }
+.cards span { display: block; margin-top: 2px; font-size: 12px; color: var(--muted); }
+
+/* auto-fit with a generous minmax: on a wide screen the four blocks sit side by
+   side, and on a laptop they wrap on their own without a media query. */
+.grid { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); }
+
+.block {
+  background: var(--card); border: 1px solid var(--rail);
+  border-radius: 10px; padding: 14px 16px 16px; box-shadow: var(--shadow);
+}
+.block h2 { margin: 0; font-size: 14px; font-weight: 600; letter-spacing: -.01em; }
+.block__help { margin: 4px 0 12px; font-size: 12px; line-height: 1.5; color: var(--muted); }
+
+.bars { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+/* 17ch fits "Doe Jane, Alex" and most department names without cutting;
+   the minmax(0,...) is what lets the column shrink on a narrow screen. */
+.bars li { display: grid; grid-template-columns: minmax(0, 17ch) 1fr auto; gap: 10px; align-items: center; }
+.bars__label {
+  font-size: 12px; color: var(--ink);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.bars__track { height: 10px; background: var(--paper); border-radius: 999px; overflow: hidden; }
+.bars__track i { display: block; height: 100%; background: var(--accent); border-radius: 999px; }
+.bars__value { font-family: var(--mono); font-size: 12px; color: var(--muted); white-space: nowrap; }
+/* "weak" is what was not filled in, not a category: a warning color, not a data color. */
+.bars li.weak .bars__track i { background: var(--rail); }
+.bars li.weak .bars__label { color: var(--muted); font-style: italic; }
+
+/* --- treemap --- */
+.tmap { position: relative; width: 100%; border: 1px solid var(--rail); border-radius: 10px; overflow: hidden; background: var(--card); }
+.tm {
+  position: absolute; margin: 0; padding: 3px 5px; overflow: hidden;
+  border: 1px solid var(--paper); border-radius: 3px;
+  font: inherit; text-align: left; color: var(--accent-ink);
+  background: var(--accent); cursor: pointer;
+  display: flex; flex-direction: column; gap: 1px;
+}
+/* Each nested level gets lighter: the hierarchy stays readable without a legend. */
+.tm--n1 { background: color-mix(in srgb, var(--accent) 74%, var(--card)); }
+.tm--n2 { background: color-mix(in srgb, var(--accent) 50%, var(--card)); color: var(--ink); }
+.tm--n3 { background: color-mix(in srgb, var(--accent) 28%, var(--card)); color: var(--ink); }
+.tm--n4 { background: color-mix(in srgb, var(--accent) 14%, var(--card)); color: var(--ink); }
+.tm:hover, .tm:focus-visible { outline: 2px solid var(--ink); outline-offset: -2px; z-index: 2; }
+.tm__name { font-size: 11px; line-height: 1.25; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tm__n { font-family: var(--mono); font-size: 10px; opacity: .8; }
+
+/* --- matrix --- */
+.mz__axes { display: inline-flex; gap: 0; border: 1px solid var(--rail); border-radius: 8px; overflow: hidden; margin-bottom: 12px; }
+.mz__axes button {
+  border: 0; background: var(--card); color: var(--ink);
+  font: inherit; font-size: 12px; padding: 6px 12px; cursor: pointer;
+}
+.mz__axes button + button { border-left: 1px solid var(--rail); }
+.mz__axes button.active { background: var(--accent); color: var(--accent-ink); font-weight: 550; }
+
+/* The matrix grows with the number of levels; it scrolls inside its own box so
+   it does not push the page width. */
+.mz__scroll { overflow-x: auto; border: 1px solid var(--rail); border-radius: 10px; background: var(--card); }
+.mz { border-collapse: collapse; width: 100%; font-size: 12px; }
+.mz th, .mz td { padding: 7px 10px; text-align: right; white-space: nowrap; }
+.mz thead th { font-weight: 600; color: var(--muted); border-bottom: 1px solid var(--rail); }
+/* The dimension title sits over the row labels, which are on the left. */
+.mz thead th:first-child { text-align: left; }
+.mz th[scope="row"] {
+  text-align: left; font-weight: 500; position: sticky; left: 0;
+  background: var(--card); max-width: 22ch; overflow: hidden; text-overflow: ellipsis;
+}
+.mz tbody tr + tr th, .mz tbody tr + tr td { border-top: 1px solid var(--paper); }
+.mz td { font-family: var(--mono); background: color-mix(in srgb, var(--accent) calc(var(--strength, 0) * 100%), transparent); }
+.mz td.zero { color: var(--rail); }
+.mz__total { font-weight: 600; color: var(--muted); border-left: 1px solid var(--rail); background: none !important; }
+
+/* --- minimap ---
+   Sits on top of the canvas, in the corner opposite the person's panel. It only gets the
+   .visible class when there is more graph than fits on screen. */
+.minimap {
+  position: absolute; left: 12px; bottom: 12px;
+  width: 168px; height: 118px;
+  border: 1px solid var(--rail); border-radius: 8px;
+  background: color-mix(in srgb, var(--card) 88%, transparent);
+  cursor: crosshair; opacity: 0; pointer-events: none;
+  transition: opacity .18s ease;
+}
+.minimap.visible { opacity: 1; pointer-events: auto; }
+@media (max-width: 640px) { .minimap { display: none; } }
+
+/* --- companies --------------------------------------------------------
+   A thin bar with the company in use and, behind it, the list of what exists
+   on this machine. The list is not a catalog: it is what the person created themselves. */
+
+.company-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  margin: 0 0 18px;
+  background: var(--card);
+  border: 1px solid var(--rail);
+  border-radius: 10px;
+  box-shadow: var(--shadow);
+}
+.company-bar__name { font-weight: 600; }
+.company-bar__meta { color: var(--muted); font-size: 13px; }
+.company-bar .btn { margin-left: auto; }
+
+/* The client's logo when it could be captured; a monogram when it could not. The
+   monogram is deliberately colorful and stable: the color comes from the name, so the
+   same company always gets the same one, and the list is recognizable at a
+   glance even without any logo. */
+.mark {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  background: hsl(var(--hue, 240) 42% 46%);
+  background-size: cover;
+  background-position: center;
+  color: #fff;
+  font-family: var(--mono);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: .02em;
+  overflow: hidden;
+}
+.mark--large { width: 44px; height: 44px; border-radius: 10px; font-size: 16px; }
+.mark--image { background-color: var(--card); border: 1px solid var(--rail); }
+
+.companies {
+  margin: 0 0 22px;
+  padding: 16px;
+  background: var(--card);
+  border: 1px solid var(--rail);
+  border-radius: 12px;
+  box-shadow: var(--shadow);
+}
+.companies__intro { margin: 0 0 14px; color: var(--muted); }
+.companies__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 10px;
+  margin-bottom: 16px;
+}
+.companies__grid:empty { display: none; }
+
+/* The card is a div, not a button: inside it there are the rename and delete
+   buttons, and a button inside a button is invalid HTML -- the browser undoes the
+   nesting and the actions stop working. What switches company is the name
+   button, stretched by ::after so the click counts on the whole card. */
+.company-card {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  padding: 12px;
+  text-align: left;
+  background: var(--paper);
+  border: 1px solid var(--rail);
+  border-radius: 10px;
+}
+.company-card:hover { border-color: var(--accent); }
+.company-card[aria-current="true"] {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.company-card__body { min-width: 0; flex: 1; }
+.company-card__name {
+  display: block;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.company-card__name::after { content: ''; position: absolute; inset: 0; border-radius: 10px; }
+.company-card__name:focus-visible { outline: none; }
+.company-card__name:focus-visible::after { outline: 2px solid var(--accent); outline-offset: 2px; }
+.company-card[aria-current="true"] .company-card__name { cursor: default; }
+.company-card__meta { display: block; color: var(--muted); font-size: 13px; }
+/* "Never crawled" and "crawled and empty" are different situations: the second is
+   a problem to investigate, and must not look like the first. */
+.company-card__meta--new { font-style: italic; }
+/* Above the stretched area of the name, otherwise a click on "delete" would become a switch. */
+.company-card__actions { position: relative; z-index: 1; display: flex; gap: 8px; margin-top: 6px; }
+.company-card__actions button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.company-card__actions button:hover { color: var(--ink); }
+.company-card__actions .danger:hover { color: var(--danger); }
+
+.companies__new {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 14px;
+  border-top: 1px solid var(--rail);
+}
+.companies__new .field { flex: 1 1 240px; }
+.companies__new input {
+  padding: 9px 11px;
+  background: var(--paper);
+  border: 1px solid var(--rail);
+  border-radius: 8px;
+  color: inherit;
+  font: inherit;
+  width: 100%;
+}
+.companies__new input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+@media (max-width: 560px) {
+  .company-bar { flex-wrap: wrap; }
+  .company-bar .btn { margin-left: 0; width: 100%; }
+}
+
+/* With nobody in the org chart, everything that draws people leaves the screen -- the
+   view bar, stage, legend, tree and the data panels. It matters most when
+   switching company: the new one may have no crawl, and what was drawn belonged
+   to another client. Done with an attribute on the body so it does not compete with
+   the view switcher, which toggles hidden on the same elements. */
+body[data-empty] .toolbar,
+body[data-empty] .stage,
+body[data-empty] .focus,
+body[data-empty] .legend,
+body[data-empty] .tree,
+body[data-empty] .data,
+body[data-empty] .hint { display: none; }

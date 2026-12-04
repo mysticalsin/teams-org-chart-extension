@@ -1,0 +1,68 @@
+{
+  "_comment": "Calibration points of the POC. The Teams UI changes often and varies by tenant/language, so everything that depends on the DOM lives here. Run 'npm run discover' to find the right values for your tenant.",
+  "teamsUrl": "https://teams.microsoft.com/v2/",
+  "loginSignals": [
+    "[data-tid=\"app-bar\"]",
+    "[data-tid=\"appBar\"]",
+    "#app-bar",
+    "[data-tid=\"app-layout-area--main\"]"
+  ],
+  "loginFormSignals": [
+    "input[name=\"loginfmt\"]",
+    "input[type=\"password\"]",
+    "#idSIButton9"
+  ],
+  "_calibrated": "Values confirmed against a real corporate tenant (Teams in Portuguese) by the 'npm run discover' step. They are a starting point; your tenant may differ.",
+  "personDeepLink": "https://teams.microsoft.com/_#/l/chat/0/0?users={email}",
+  "_personDeepLinkNote": "Do NOT use the form https://teams.microsoft.com/l/chat/... : it lands on /dl/launcher/launcher.html, which tries to open the desktop app. The /_# form goes straight into the web app.",
+  "searchShortcuts": [
+    "Alt+ControlOrMeta+E",
+    "ControlOrMeta+E"
+  ],
+  "webAppTriggers": [
+    "[data-tid=\"joinOnWeb\"]",
+    "button:has-text(\"Continuar neste navegador\")",
+    "button:has-text(\"Continue on this browser\")",
+    "a:has-text(\"Use the web app instead\")",
+    "a:has-text(\"Usar o aplicativo Web\")"
+  ],
+  "searchBoxTriggers": [
+    "[data-tid=\"AUTOSUGGEST_INPUT\"]",
+    "input[type=\"search\"][role=\"combobox\"]",
+    "input[placeholder*=\"Pesquisar\"]",
+    "input[placeholder*=\"Search\"]"
+  ],
+  "profileCardTriggers": [
+    "[data-tid^=\"participant-8:orgid:\"]",
+    "[data-tid=\"chat-title-avatar\"]",
+    "[data-tid=\"chat-header-emblem\"]",
+    "[data-tid=\"chat-title\"]",
+    "[role=\"img\"][aria-label*=\"Imagem do perfil\"]",
+    "[role=\"img\"][aria-label*=\"Profile picture\"]"
+  ],
+  "_orgTabNote": "In this tenant the tab is called \"Organização\" (Portuguese) and is a <button role=tab> without data-tid, inside a NATIVE <dialog> (not [role=dialog]). We match on the fragment \"Organiza\", which covers PT and EN.",
+  "orgTabTriggers": [
+    "[role=\"tab\"]:has-text(\"Organiza\")",
+    "button[role=\"tab\"]:has-text(\"Organiza\")",
+    "[role=\"tab\"]:has-text(\"Organization\")",
+    "button:has-text(\"Organiza\")"
+  ],
+  "orgResponsePatterns": [
+    "directreports",
+    "/manager",
+    "profileb2",
+    "orgchart",
+    "organization",
+    "/people",
+    "/users/"
+  ],
+  "profileCardHovers": [
+    "[data-tid=\"chat-title-avatar\"]",
+    "[data-tid^=\"participant-8:orgid:\"]",
+    "[data-tid=\"chat-header-emblem\"]"
+  ],
+  "profileMenuTriggers": [
+    "[data-tid=\"chat-header-more-menu-trigger\"]"
+  ],
+  "_profileNote": "None of these is a blind guess: they are the data-tid values actually seen in the header after the deep link. Each attempt is VERIFIED by checking whether the Organização tab appeared."
+}

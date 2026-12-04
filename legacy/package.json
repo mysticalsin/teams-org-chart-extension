@@ -1,0 +1,28 @@
+{
+  "name": "teams-crawler-organization",
+  "version": "0.3.1",
+  "private": true,
+  "type": "module",
+  "description": "POC that extracts the org chart from Microsoft Teams by reusing the user's own interactive session, with no app registration, secrets or tokens in the code.",
+  "scripts": {
+    "start": "node src/server.js",
+    "serve": "node src/server.js",
+    "check": "node src/setup.js",
+    "bundle": "node src/bundle.js",
+    "diagnostics": "node src/diagnostic-report.js",
+    "clean": "node src/reset.js",
+    "login": "node src/login.js",
+    "discover": "node src/discover.js",
+    "crawl": "node src/crawl.js",
+    "import:csv": "node src/importCsv.js",
+    "export:csv": "node src/csv.js",
+    "render": "node src/render.js",
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "playwright": "^1.62.0"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
