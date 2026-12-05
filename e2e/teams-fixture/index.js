@@ -18,14 +18,14 @@ export function fixtureHtml(options = {}) {
   const people = options.org === 'large' ? LARGE_PEOPLE : PEOPLE;
   const data = JSON.stringify({ people, peers: PEERS, me: ME, options }).replace(/</g, '\\u003c');
   return (
-    '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Microsoft Teams (fixture)</title></head>' +
+    `<!doctype html><html lang="${options.lang === 'fr' ? 'fr' : 'en'}"><head><meta charset="utf-8"><title>Microsoft Teams (fixture)</title></head>` +
     `<body><script>window.__FIXTURE = ${data};</script><script>${PAGE_JS}</script></body></html>`
   );
 }
 
 /**
  * @param {import('playwright').BrowserContext} context
- * @param {{ trustedCardOnly?: boolean, delayMs?: number, loadMs?: number, switchMs?: number, tabMs?: number, org?: 'large' }} options
+ * @param {{ trustedCardOnly?: boolean, delayMs?: number, loadMs?: number, switchMs?: number, tabMs?: number, org?: 'large', lang?: 'fr' }} options
  * @returns {Promise<{ stats: Record<string, number> }>} click telemetry reported by the page
  */
 export async function installFakeTeams(context, options = {}) {

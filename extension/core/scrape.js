@@ -17,8 +17,27 @@
  * must be self-contained: no imports, no outer closure.
  */
 
-/** Collects the four sections of the org chart panel. */
-export const readOrgPanel = () => {
+import { labelRx, resolveLabels } from './labels.js';
+
+/**
+ * Collects the four sections of the org chart panel.
+ *
+ * `arg` is the label lists (see config/selectors.json `labels`): `{ key: [regex
+ * source, ...] }`, or `{ labels: {...} }`. It travels to the page as JSON, and the
+ * RegExps are built in here because this function is serialized by chrome.scripting
+ * and cannot close over anything. A missing key falls back to the Portuguese/English
+ * patterns the crawler always used.
+ */
+export const readOrgPanel = (arg) => {
+  const L = (arg && arg.labels) || arg || {};
+  // shape: plain substring | whole (^...$) | start (^...\b). `dflt` is the complete default source.
+  const rx = (key, dflt, shape) => {
+    const list = Array.isArray(L[key]) ? L[key].filter((s) => typeof s === 'string' && s) : [];
+    if (!list.length) return new RegExp(dflt, 'i');
+    const body = list.map((s) => '(?:' + s + ')').join('|');
+    const full = shape === 'whole' ? '^(?:' + body + ')$' : shape === 'start' ? '^(?:' + body + ')\\b' : body;
+    return new RegExp(full, 'i');
+  };
   const norm = (text) => (text || '').replace(/\s+/g, ' ').trim();
   const isVisible = (el) => {
     const r = el.getBoundingClientRect();
@@ -27,11 +46,24 @@ export const readOrgPanel = () => {
 
   // Labels vary with the tenant's language; we match on a fragment.
   const SECTIONS = [
-    ['managers', /gerente|manager|chefe/i],
-    ['focus', /foco|focus/i],
-    ['directReports', /relat[oó]rios diretos|direct report|subordinad/i],
-    ['peers', /trabalha com|works with|colega/i],
+    ['managers', rx('sectionManagers', 'gerente|manager|chefe')],
+    ['focus', rx('sectionFocus', 'foco|focus')],
+    ['directReports', rx('sectionDirectReports', 'relat[oó]rios diretos|direct report|subordinad')],
+    ['peers', rx('sectionPeers', 'trabalha com|works with|colega')],
   ];
+  const COUNTER = rx('counter', '^(item\\s+)?\\d+\\s+(de|of)\\s+\\d+$');
+  const PRESENCE = rx(
+    'presence',
+    '^(dispon[ií]vel|ausente|ocupado|available|away|busy|offline|no escrit[oó]rio)$',
+    'whole',
+  );
+  const ACTION = rx(
+    'actionWords',
+    '^(selecione|select|exibir|iniciar|abrir|ver|mostrar|navegar|enviar|chamar|adicionar)\\b',
+    'start',
+  );
+  const VIEW_PROFILE = rx('viewProfile', 'exibir perfil|view profile');
+  const SHOW_MORE = rx('showMore', 'mostrar mais|exibir mais|show more');
 
   /**
    * Teams scatters screen-reader-only text across the DOM ("Selecione Fulano
@@ -68,11 +100,11 @@ export const readOrgPanel = () => {
     !text ||
     text.length < 3 ||
     text.length > 120 ||
-    /^(item\s+)?\d+\s+(de|of)\s+\d+$/i.test(text) ||
+    COUNTER.test(text) ||
     /^\d+$/.test(text) ||
-    /^(dispon[ií]vel|ausente|ocupado|available|away|busy|offline|no escrit[oó]rio)$/i.test(text) ||
+    PRESENCE.test(text) ||
     // Action phrases: they are interface instructions, never anybody's job title.
-    /^(selecione|select|exibir|iniciar|abrir|ver|mostrar|navegar|enviar|chamar|adicionar)\b/i.test(text);
+    ACTION.test(text);
 
   /**
    * One person = a name from the aria-label + the first useful text different
@@ -91,8 +123,8 @@ export const readOrgPanel = () => {
     // The button that leads to this person's profile: it is how we walk the
     // graph. Direct reports and peers have an explicit "Exibir perfil de X";
     // managers do not, and for them the list item itself is the button.
-    const explicit = root.querySelector(
-      'button[aria-label*="Exibir perfil" i], button[aria-label*="View profile" i]',
+    const explicit = Array.from(root.querySelectorAll('button[aria-label]')).find((b) =>
+      VIEW_PROFILE.test(b.getAttribute('aria-label')),
     );
     const itemItself = root.matches('button[aria-label]')
       ? root
@@ -175,7 +207,7 @@ export const readOrgPanel = () => {
   const moreButtons = Array.from(document.querySelectorAll('button[aria-label]'))
     .filter(isVisible)
     .map((b) => norm(b.getAttribute('aria-label')))
-    .filter((r) => /mostrar mais|exibir mais|show more/i.test(r));
+    .filter((r) => SHOW_MORE.test(r));
 
   return { ...result, truncated: moreButtons };
 };
@@ -188,11 +220,25 @@ export const readOrgPanel = () => {
  * for signals that are stable by nature -- mailto:/tel: links, text that looks
  * like an e-mail or phone, and the accessibility labels of the action buttons.
  */
-export const readPersonDetails = (expectedName = null) => {
+export const readPersonDetails = (arg = null) => {
+  // `arg` is the expected name (legacy callers) or `{ expectedName, labels }`.
+  const opts = arg && typeof arg === 'object' ? arg : { expectedName: arg };
+  const expectedName = opts.expectedName ?? null;
+  const L = opts.labels || {};
+  const rx = (key, dflt) => {
+    const list = Array.isArray(L[key]) ? L[key].filter((s) => typeof s === 'string' && s) : [];
+    return new RegExp(list.length ? list.map((s) => '(?:' + s + ')').join('|') : dflt, 'i');
+  };
   // Vocabulary of the card's labels. We do not use it to FILTER what to keep --
   // we keep every label/value pair --, only to recognize what already has a
   // defined place in the graph. What is left goes into "campos" and is not lost.
-  const LABELS = /telefone|phone|celular|ramal|e-?mail|correio|departamento|department|divis[aã]o|[aá]rea|cargo|t[ií]tulo|title|fun[cç][aã]o|escrit[oó]rio|office|local|endere[cç]o|alias|gerente|manager|empresa|company|fuso|time zone|idioma|language|contrata|hire/i;
+  const LABELS = rx(
+    'detailLabels',
+    'telefone|phone|celular|ramal|e-?mail|correio|departamento|department|divis[aã]o|[aá]rea|cargo|t[ií]tulo|title|fun[cç][aã]o|escrit[oó]rio|office|local|endere[cç]o|alias|gerente|manager|empresa|company|fuso|time zone|idioma|language|contrata|hire',
+  );
+  const PHONE_HINT = rx('phoneHints', 'tel|fone|phone|celular|ramal');
+  const PHONE_LABEL = rx('phoneLabels', 'telefone|phone|celular|ramal');
+  const EMAIL_LABEL = rx('emailLabels', 'e-?mail|correio');
 
   const norm = (text) => (text || '').replace(/\s+/g, ' ').trim();
   const isVisible = (el) => {
@@ -213,7 +259,7 @@ export const readPersonDetails = (expectedName = null) => {
    * belongs to the card and to nothing else on screen. Without either, the
    * old fallback, the region of the visible org sections.
    */
-  const ORG_TAB = /organiza/i;
+  const ORG_TAB = rx('orgTab', 'organiza');
   // The words of the name the org panel showed ("Nunes, Rafael" and "Rafael
   // Nunes" have the same ones), to recognise the region that is this person's.
   const nameWords = (expectedName || '')
@@ -272,7 +318,7 @@ export const readPersonDetails = (expectedName = null) => {
   for (const text of texts) {
     for (const match of text.match(EMAIL_REGEX) ?? []) emails.add(match.toLowerCase());
     // We only accept a phone when the text does NOT look like something else (date, id).
-    if (/tel|fone|phone|celular|ramal/i.test(text)) {
+    if (PHONE_HINT.test(text)) {
       for (const match of text.match(PHONE_REGEX) ?? []) phones.add(norm(match));
     }
   }
@@ -316,8 +362,8 @@ export const readPersonDetails = (expectedName = null) => {
 
   // A phone can also come from a label/value pair ("Telefone comercial").
   for (const [label, value] of Object.entries(fields)) {
-    if (/telefone|phone|celular|ramal/i.test(label) && PHONE_REGEX.test(value)) phones.add(value);
-    if (/e-?mail|correio/i.test(label) && value.includes('@')) emails.add(value.toLowerCase());
+    if (PHONE_LABEL.test(label) && PHONE_REGEX.test(value)) phones.add(value);
+    if (EMAIL_LABEL.test(label) && value.includes('@')) emails.add(value.toLowerCase());
   }
 
   return {
@@ -382,14 +428,23 @@ export const downloadPhotos = async (urls) => {
 };
 
 /** Is the panel on screen? Used to confirm the click on the tab took. */
-export const visiblePanel = () => {
+export const visiblePanel = (arg) => {
+  const L = (arg && arg.labels) || arg || {};
+  const rx = (key, dflt) => {
+    const list = Array.isArray(L[key]) ? L[key].filter((s) => typeof s === 'string' && s) : [];
+    return list.length ? list.map((s) => '(?:' + s + ')').join('|') : dflt;
+  };
+  const PANEL = new RegExp(
+    rx('sectionDirectReports', 'relat[oó]rios diretos|direct report') + '|' + rx('sectionFocus', 'foco|focus'),
+    'i',
+  );
   const isVisible = (el) => {
     const r = el.getBoundingClientRect();
     return r.width > 2 && r.height > 2;
   };
   return Array.from(document.querySelectorAll('section[aria-label]'))
     .filter(isVisible)
-    .some((s) => /relat[oó]rios diretos|direct report|foco|focus/i.test(s.getAttribute('aria-label') || ''));
+    .some((s) => PANEL.test(s.getAttribute('aria-label') || ''));
 };
 
 /**
@@ -473,27 +528,36 @@ export function isSamePerson(oneName, otherName) {
  * Keeping what we do not recognize is on purpose: it is the only way for the
  * tool not to silently lose information that Teams shows.
  */
-export function mapFields(fields = {}) {
+export function mapFields(fields = {}, labels = undefined) {
+  const src = resolveLabels(labels);
+  const phone = labelRx(src.phoneLabels);
+  const department = labelRx(src.departmentLabels);
+  const office = labelRx(src.officeLabels);
+  const title = labelRx(src.titleLabels);
   const find = (pattern) => {
     const pair = Object.entries(fields).find(([label]) => pattern.test(label));
     return pair ? pair[1] : undefined;
   };
 
-  const recognized = /telefone|phone|celular|ramal|e-?mail|correio|departamento|department|divis[aã]o|[aá]rea|cargo|t[ií]tulo|title|fun[cç][aã]o|escrit[oó]rio|office|local|endere[cç]o/i;
+  const recognized = labelRx([
+    ...src.phoneLabels, ...src.emailLabels, ...src.departmentLabels, ...src.officeLabels, ...src.titleLabels,
+  ]);
 
   return {
-    phone: find(/telefone|phone|celular|ramal/i),
+    phone: find(phone),
     // The label matters: "Telefone comercial" and "Celular" are different things.
-    phoneLabel: Object.keys(fields).find((r) => /telefone|phone|celular|ramal/i.test(r)),
-    department: find(/departamento|department|divis[aã]o|[aá]rea/i),
-    officeLocation: find(/escrit[oó]rio|office|local|endere[cç]o/i),
-    jobTitle: find(/cargo|t[ií]tulo|title|fun[cç][aã]o/i),
+    phoneLabel: Object.keys(fields).find((r) => phone.test(r)),
+    department: find(department),
+    officeLocation: find(office),
+    jobTitle: find(title),
     extras: Object.fromEntries(Object.entries(fields).filter(([r]) => !recognized.test(r))),
   };
 }
 
 /** Splits the card's loose lines into job title, area and location. */
-export function classifyLines(lines = [], name = '') {
+export function classifyLines(lines = [], name = '', labels = undefined) {
+  const src = resolveLabels(labels);
+  const counter = labelRx(src.counter);
   const useful = lines
     .map((l) => (l || '').trim())
     .filter(
@@ -503,12 +567,14 @@ export function classifyLines(lines = [], name = '') {
         l.length > 2 &&
         l.length < 120 &&
         !l.includes('@') &&
-        !/^(item\s+)?\d+\s+(de|of)\s+\d+$/i.test(l) &&
+        !counter.test(l) &&
         !/^\d+$/.test(l),
     );
 
-  const isLocation = (t) => /\b(brasil|brazil|s[aã]o paulo|rio|office|andar|floor|sede|hq|unidade)\b/i.test(t);
-  const isArea = (t) => /\b(global|corp|tech|ti|it|dados|data|rh|hr|finan|market|vendas|supply|log[ií]stica)\b/i.test(t);
+  const location = labelRx(src.locationWords, 'word');
+  const area = labelRx(src.areaWords, 'word');
+  const isLocation = (t) => location.test(t);
+  const isArea = (t) => area.test(t);
 
   return {
     jobTitle: useful.find((t) => !isLocation(t) && !isArea(t)),

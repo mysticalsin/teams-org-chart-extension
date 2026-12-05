@@ -16,6 +16,8 @@
  * Options: trustedCardOnly (the avatar ignores synthetic clicks), delayMs (render delay), and the
  * optional realism knobs loadMs (deep-link load), switchMs (profile switch), tabMs (card tab click).
  * options.org === 'large' is resolved by index.js (it picks which cast goes into window.__FIXTURE).
+ * options.lang === 'fr' renders the UI words in French (default: English), to test that the crawler's
+ * label lists, not hardcoded words, find the tab and the sections.
  */
 (function () {
   var F = window.__FIXTURE;
@@ -26,6 +28,23 @@
   var loadDelay = options.loadMs == null ? delay : options.loadMs;
   var switchDelay = options.switchMs == null ? delay : options.switchMs;
   var tabDelay = options.tabMs == null ? delay : options.tabMs;
+
+  // The words the crawler looks for, per language. Everything else (names, titles) is the same.
+  var WORDS = {
+    en: {
+      managers: 'Managers', focus: 'Person in focus', reports: 'Direct reports', peers: 'Works with',
+      view: 'View profile of ', back: 'Back to previous profile', moreFor: 'Show more people working with ',
+      more: 'Show more', overview: 'Overview', contact: 'Contact', organization: 'Organization',
+      present: 'Available', email: 'Email', phone: 'Work phone', office: 'Office', department: 'Department',
+    },
+    fr: {
+      managers: 'Responsables', focus: 'Personne en focus', reports: 'Subordonn\u00e9s directs', peers: 'Travaille avec',
+      view: 'Afficher le profil de ', back: 'Revenir au profil pr\u00e9c\u00e9dent', moreFor: 'Afficher plus de personnes travaillant avec ',
+      more: 'Afficher plus', overview: "Vue d'ensemble", contact: 'Contact', organization: 'Organisation',
+      present: 'Disponible', email: 'E-mail', phone: 'T\u00e9l\u00e9phone professionnel', office: 'Bureau', department: 'Service',
+    },
+  };
+  var T = WORDS[options.lang] || WORDS.en;
 
   var byEmail = {};
   F.people.concat(F.peers).forEach(function (person) { byEmail[person.email] = person; });
@@ -148,7 +167,7 @@
   }
 
   function personItem(person, kind) {
-    var button = el('button', { 'aria-label': 'View profile of ' + shown(person), type: 'button' });
+    var button = el('button', { 'aria-label': T.view + shown(person), type: 'button' });
     button.addEventListener('click', function (event) {
       tell(event.isTrusted ? 'view-trusted' : 'view-synthetic');
       pushProfile(person.email);
@@ -156,7 +175,7 @@
     return el('li', { 'data-email': person.email }, [
       el('span', { class: 'avatar', role: 'img', 'aria-label': shown(person), text: initials(person) }),
       el('span', { text: person.title }),
-      el('span', { text: 'Available' }), // presence noise the reader must ignore
+      el('span', { text: T.present }), // presence noise the reader must ignore
       button,
     ]);
   }
@@ -169,20 +188,20 @@
     var person = byEmail[email];
     var out = [];
     var managers = chainOf(email);
-    if (managers.length) out.push(section('Managers', [el('ul', {}, managers.map(function (m) { return personItem(m); }))]));
+    if (managers.length) out.push(section(T.managers, [el('ul', {}, managers.map(function (m) { return personItem(m); }))]));
     out.push(
-      el('section', { 'aria-label': 'Person in focus' }, [
+      el('section', { 'aria-label': T.focus }, [
         el('span', { class: 'avatar', role: 'img', 'aria-label': shown(person), text: initials(person) }),
         el('span', { text: person.title }),
       ]),
     );
     var reports = reportsOf(email);
-    if (reports.length) out.push(section('Direct reports', [el('ul', {}, reports.map(function (r) { return personItem(r); }))]));
+    if (reports.length) out.push(section(T.reports, [el('ul', {}, reports.map(function (r) { return personItem(r); }))]));
     var peers = peersOf(email);
     if (peers.length) {
-      out.push(section('Works with', [
+      out.push(section(T.peers, [
         el('ul', {}, peers.map(function (q) { return personItem(q); })),
-        el('button', { 'aria-label': 'Show more people working with ' + shown(person), type: 'button', text: 'Show more' }),
+        el('button', { 'aria-label': T.moreFor + shown(person), type: 'button', text: T.more }),
       ]));
     }
     return out;
@@ -193,19 +212,19 @@
     if (tab === 'organization') return orgPanel(email);
     if (tab === 'contact') {
       return [
-        kv('Email', person.email, 'mailto:' + person.email),
-        kv('Work phone', person.phone, 'tel:' + person.phone.replace(/[^+\d]/g, '')),
-        kv('Office', person.office),
+        kv(T.email, person.email, 'mailto:' + person.email),
+        kv(T.phone, person.phone, 'tel:' + person.phone.replace(/[^+\d]/g, '')),
+        kv(T.office, person.office),
       ];
     }
     return [
       el('div', { text: person.title }),
-      kv('Department', person.dept),
-      kv('Email', person.email, 'mailto:' + person.email),
+      kv(T.department, person.dept),
+      kv(T.email, person.email, 'mailto:' + person.email),
     ];
   }
 
-  var TABS = [['overview', 'Overview'], ['contact', 'Contact'], ['organization', 'Organization']];
+  var TABS = [['overview', T.overview], ['contact', T.contact], ['organization', T.organization]];
 
   function renderCard() {
     host.textContent = '';
@@ -216,7 +235,7 @@
     var dialog = el('dialog', { open: '', 'data-tid': 'profile-card' });
     var top = el('div', {});
     if (stack.length > 1) {
-      var back = el('button', { class: 'back', 'aria-label': 'Back to previous profile', type: 'button', text: '<' });
+      var back = el('button', { class: 'back', 'aria-label': T.back, type: 'button', text: '<' });
       back.addEventListener('click', popProfile);
       top.appendChild(back);
     }

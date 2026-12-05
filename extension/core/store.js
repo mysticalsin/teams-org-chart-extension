@@ -368,7 +368,14 @@ export function createStore({ area, onError: initialOnError = (error) => console
   async function withCompanySelectors(base, slug) {
     if (!slug) return base;
     const extra = await getSelectors(slug);
-    return extra && typeof extra === 'object' ? { ...base, ...extra } : base;
+    if (!extra || typeof extra !== 'object') return base;
+    const merged = { ...base, ...extra };
+    // `labels` is one level deeper: an override of one list (orgTab) must not
+    // throw away the other lists, which would silently turn them back into
+    // the built-in Portuguese/English words.
+    const isObject = (v) => v && typeof v === 'object' && !Array.isArray(v);
+    if (isObject(base.labels) && isObject(extra.labels)) merged.labels = { ...base.labels, ...extra.labels };
+    return merged;
   }
 
   /* --- log ring buffer (app.log equivalent) --- */

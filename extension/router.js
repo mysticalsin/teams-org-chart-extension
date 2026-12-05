@@ -19,6 +19,7 @@ import { formatProgress, resolveScope } from './core/crawler-core.js';
 import { normalizeEmail } from './core/extract.js';
 import { toCsv } from './core/csv.js';
 import { bindStore } from './core/store.js';
+import { validateOverride, LIMITS } from './core/labels.js';
 
 /** Bodies larger than this are refused: nothing the screen sends comes close. */
 const MAX_BODY = 1_000_000;
@@ -507,6 +508,48 @@ export function createRouter(deps) {
         return reply(400, { error: 'bad company name' });
       }
       return reply(404, { error: 'no logo' });
+    }
+
+    /* The company's selectors override: what the user saved, and what the crawl
+       will actually use (built-in config with the override laid over it). */
+    const selectorsRoute = pathname.match(/^\/api\/companies\/([^/]+)\/selectors$/);
+    if (selectorsRoute && (method === 'GET' || method === 'PUT')) {
+      let slug;
+      try {
+        slug = decodeURIComponent(selectorsRoute[1]);
+      } catch {
+        return reply(400, { error: 'bad company name' });
+      }
+      if (!(await store.listCompanies()).some((c) => c.slug === slug)) return reply(404, { error: 'unknown company' });
+
+      const view = async (extra = {}) => {
+        const saved = await store.getSelectors(slug);
+        return {
+          override: saved && typeof saved === 'object' ? saved : {},
+          effective: await store.withCompanySelectors(await loadBaseConfig(), slug),
+          ...extra,
+        };
+      };
+      if (method === 'GET') return reply(200, await view());
+
+      // Unlike the other routes the body is the override itself, and null or {} clears it.
+      const raw = rawBody ?? '';
+      if (raw.length > LIMITS.totalBytes * 2) return reply(413, { error: 'request body too large' });
+      let override;
+      try {
+        override = JSON.parse(raw.trim() === '' ? 'null' : raw);
+      } catch (error) {
+        return reply(400, { error: `the override is not valid JSON (${error.message})` });
+      }
+      if (override === null || (typeof override === 'object' && !Array.isArray(override) && Object.keys(override).length === 0)) {
+        await store.setSelectors(slug, undefined);
+        return reply(200, await view({ warnings: [], cleared: true }));
+      }
+      const checked = validateOverride(override, await loadBaseConfig());
+      if (checked.error) return reply(400, { error: checked.error });
+      await store.setSelectors(slug, override);
+      await store.flush?.();
+      return reply(200, await view({ warnings: checked.warnings }));
     }
 
     if (method === 'POST' && pathname.startsWith('/api/companies/')) {

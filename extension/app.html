@@ -83,6 +83,25 @@
     because each person is saved right away.</p>
   </form>
 
+  <details class="advanced" id="advanced">
+    <summary>Advanced: Teams language and labels</summary>
+    <p class="help">The crawl finds the Organization tab and the org chart sections by their on-screen words.
+    English, Portuguese, French and Spanish are built in (French and Spanish are not yet verified on a live tenant).
+    If your Teams uses other words, add them for <b id="advanced-company">this company</b> below. Only the lists you
+    write are replaced; the rest keep the built-in words. After a failed crawl, the step-by-step log has a
+    <i>labels tried / seen on screen</i> line with the exact tab and section names to copy.</p>
+    <p class="help">Example: <code>{"labels": {"orgTab": ["organi[sz]a(c|t|ç)?", "equipe"]}}</code></p>
+    <label class="visually-hidden" for="advanced-json">Selectors override (JSON)</label>
+    <textarea id="advanced-json" class="advanced__json" rows="8" spellcheck="false" autocomplete="off" autocapitalize="off">{}</textarea>
+    <div class="advanced__buttons">
+      <button class="btn btn--primary" id="advanced-save" type="button">Save</button>
+      <button class="btn" id="advanced-reset" type="button">Reset</button>
+      <button class="btn" id="advanced-builtin" type="button" aria-expanded="false" aria-controls="advanced-effective">Show built-in labels</button>
+    </div>
+    <p class="advanced__message" id="advanced-message" role="status" aria-live="polite"></p>
+    <pre class="advanced__effective" id="advanced-effective" hidden></pre>
+  </details>
+
   <div class="run" id="run" hidden>
     <div class="run__top">
       <span class="pulse" id="pulse" hidden></span>

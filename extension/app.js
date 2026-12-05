@@ -891,7 +891,75 @@
     function showActiveCompany() {
       var el = document.getElementById('crawl-company');
       if (el) el.textContent = currentCompany ? currentCompany.name : '(none: create a company first)';
+      // The editor belongs to the active company: reload it when that changes.
+      if (advancedEl && advancedEl.open && (currentCompany ? currentCompany.slug : null) !== advancedSlug) advancedLoad();
     }
+
+    /* --- Advanced: Teams language and labels -------------------------------
+       The company's selectors override, as JSON. Everything the server says
+       (validation messages, the effective config) is text that may echo what the
+       user typed, so it only goes onto the page through esc() / textContent. */
+    var advancedEl = document.getElementById('advanced');
+    var advancedJson = document.getElementById('advanced-json');
+    var advancedMessage = document.getElementById('advanced-message');
+    var advancedEffective = document.getElementById('advanced-effective');
+    var advancedBuiltin = document.getElementById('advanced-builtin');
+    var advancedCompanyEl = document.getElementById('advanced-company');
+    var advancedSlug = null;
+
+    function advancedSay(text, kind) {
+      advancedMessage.innerHTML = text ? '<span class="' + esc(kind || '') + '">' + esc(text) + '</span>' : '';
+    }
+
+    function advancedUrl() {
+      return '/api/companies/' + encodeURIComponent(advancedSlug) + '/selectors';
+    }
+
+    function advancedShow(data, note) {
+      var override = data.override || {};
+      advancedJson.value = Object.keys(override).length ? JSON.stringify(override, null, 2) : '{}';
+      advancedEffective.textContent = JSON.stringify(data.effective || {}, null, 2);
+      var warnings = (data.warnings || []).length ? ' Note: ' + data.warnings.join('; ') + '.' : '';
+      advancedSay((note || '') + warnings, 'advanced__ok');
+    }
+
+    function advancedLoad() {
+      advancedCompanyEl.textContent = currentCompany ? currentCompany.name : 'this company';
+      advancedSlug = currentCompany ? currentCompany.slug : null;
+      advancedEffective.hidden = true;
+      advancedBuiltin.setAttribute('aria-expanded', 'false');
+      advancedBuiltin.textContent = 'Show built-in labels';
+      if (!advancedSlug) {
+        advancedJson.value = '{}';
+        advancedSay('Create or choose a company first: the labels are saved per company.');
+        return Promise.resolve();
+      }
+      return fetch(advancedUrl()).then(asJson)
+        .then(function (data) { advancedShow(data, ''); })
+        .catch(function (error) { advancedSay(explain(error), 'advanced__error'); });
+    }
+
+    function advancedSave(text, note) {
+      if (!advancedSlug) return advancedSay('Create or choose a company first.', 'advanced__error');
+      return fetch(advancedUrl(), { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: text })
+        .then(asJson)
+        .then(function (data) { advancedShow(data, data.cleared ? 'Override cleared: the built-in labels are used.' : note); })
+        .catch(function (error) { advancedSay(explain(error), 'advanced__error'); });
+    }
+
+    advancedEl.addEventListener('toggle', function () { if (advancedEl.open) advancedLoad(); });
+    document.getElementById('advanced-save').addEventListener('click', function () {
+      advancedSave(advancedJson.value, 'Saved. The next crawl uses it.');
+    });
+    document.getElementById('advanced-reset').addEventListener('click', function () {
+      advancedSave('null', '');
+    });
+    advancedBuiltin.addEventListener('click', function () {
+      var open = advancedEffective.hidden;
+      advancedEffective.hidden = !open;
+      advancedBuiltin.setAttribute('aria-expanded', String(open));
+      advancedBuiltin.textContent = open ? 'Hide built-in labels' : 'Show built-in labels';
+    });
 
     function request(action, body) {
       return fetch('/api/companies/' + action, {

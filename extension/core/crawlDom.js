@@ -30,9 +30,17 @@ import {
   reassignReport,
 } from './identity.js';
 import { saveGraph, upsertPerson, applyRelation } from './store.js';
+import { makeLabels } from './labels.js';
 
-const BACK_BUTTON = /voltar ao perfil anterior|back to previous profile/i;
-const ORG_TAB = /organiza/i;
+/*
+ * The Teams UI words (tab names, section names, button texts) come from
+ * config.labels, not from this file: they change with the language Teams runs in
+ * and a company's selectors override has to be able to fix them. `L` below is
+ * makeLabels(config.labels): resolved sources, Node-side RegExps and the JSON
+ * argument for each in-page function. Callers that pass no `L` get the
+ * Portuguese/English words the crawler always used.
+ */
+const LEGACY = makeLabels(undefined);
 
 // How many times it is worth reopening an already visited name just to check
 // whether it is the same person. Without a cap, a tenant full of "Silva, Joao"
@@ -58,10 +66,13 @@ const ariaSelector = (label) =>
  * was then that stale one, its name never changed, and every profile switch ran
  * to the 12s ceiling (8 of 8 in a real crawl) although the screen had changed.
  */
-const FOCUS_IN_PAGE = () => {
+const FOCUS_IN_PAGE = (arg) => {
+  const L = (arg && arg.labels) || arg || {};
+  const list = Array.isArray(L.sectionFocus) ? L.sectionFocus.filter((x) => typeof x === 'string' && x) : [];
+  const FOCUS = new RegExp(list.length ? list.map((x) => '(?:' + x + ')').join('|') : 'foco|focus', 'i');
   const section = Array.from(document.querySelectorAll('section[aria-label]')).find((s) => {
     const r = s.getBoundingClientRect();
-    return r.width > 2 && r.height > 2 && /foco|focus/i.test(s.getAttribute('aria-label') || '');
+    return r.width > 2 && r.height > 2 && FOCUS.test(s.getAttribute('aria-label') || '');
   });
   const marker = section && section.querySelector('[role="img"][aria-label]');
   return marker ? marker.getAttribute('aria-label') : null;
@@ -80,29 +91,36 @@ const FOCUS_IN_PAGE = () => {
  * the card leaving the org tab also counts as "the profile changed"; we then
  * open the tab again and confirm by the name in focus.
  */
-export async function waitForFocusChange(page, previous, timeoutMs = 12_000) {
+export async function waitForFocusChange(page, previous, timeoutMs = 12_000, L = LEGACY) {
   const deadline = Date.now() + timeoutMs;
+  const arg = { prev: previous, labels: L.focusChange };
   const outcome = await page
     .waitForFunction(
-      (prev) => {
+      ({ prev, labels }) => {
+        const pat = (key, dflt) => {
+          const list = Array.isArray(labels?.[key]) ? labels[key].filter((x) => typeof x === 'string' && x) : [];
+          return new RegExp(list.length ? list.map((x) => '(?:' + x + ')').join('|') : dflt, 'i');
+        };
+        const FOCUS = pat('sectionFocus', 'foco|focus');
+        const ORG = pat('orgTab', 'organiza');
         const isVisible = (el) => {
           const r = el.getBoundingClientRect();
           return r.width > 2 && r.height > 2;
         };
         // Visible only, for the same reason as FOCUS_IN_PAGE.
         const section = Array.from(document.querySelectorAll('section[aria-label]')).find(
-          (s) => isVisible(s) && /foco|focus/i.test(s.getAttribute('aria-label') || ''),
+          (s) => isVisible(s) && FOCUS.test(s.getAttribute('aria-label') || ''),
         );
         const marker = section && section.querySelector('[role="img"][aria-label]');
         const name = marker ? marker.getAttribute('aria-label') : null;
         if (name && name !== prev) return 'changed';
         if (name) return false;
         const orgTab = Array.from(document.querySelectorAll('[role="tab"]')).find(
-          (t) => isVisible(t) && /organiza/i.test(t.textContent || ''),
+          (t) => isVisible(t) && ORG.test(t.textContent || ''),
         );
         return orgTab && orgTab.getAttribute('aria-selected') !== 'true' ? 'other-tab' : false;
       },
-      previous,
+      arg,
       { timeout: timeoutMs },
     )
     .then((handle) => handle.jsonValue())
@@ -111,20 +129,22 @@ export async function waitForFocusChange(page, previous, timeoutMs = 12_000) {
   if (outcome === 'changed') return true;
   if (outcome !== 'other-tab') return false;
 
-  await ensureOrgTab(page);
+  await ensureOrgTab(page, L);
   const remaining = Math.max(1000, deadline - Date.now());
   return page
     .waitForFunction(
-      (prev) => {
+      ({ prev, labels }) => {
+        const list = Array.isArray(labels?.sectionFocus) ? labels.sectionFocus.filter((x) => typeof x === 'string' && x) : [];
+        const FOCUS = new RegExp(list.length ? list.map((x) => '(?:' + x + ')').join('|') : 'foco|focus', 'i');
         const section = Array.from(document.querySelectorAll('section[aria-label]')).find((s) => {
           const r = s.getBoundingClientRect();
-          return r.width > 2 && r.height > 2 && /foco|focus/i.test(s.getAttribute('aria-label') || '');
+          return r.width > 2 && r.height > 2 && FOCUS.test(s.getAttribute('aria-label') || '');
         });
         const marker = section && section.querySelector('[role="img"][aria-label]');
         const name = marker ? marker.getAttribute('aria-label') : null;
         return Boolean(name) && name !== prev;
       },
-      previous,
+      arg,
       { timeout: remaining },
     )
     .then(() => true)
@@ -164,9 +184,9 @@ export function adaptivePace({ floor = 3000, ceiling = 12_000, factor = 4, minSa
 }
 
 /** Is the Organização tab open? If not, open it and wait for the panel to appear. */
-async function ensureOrgTab(page) {
+async function ensureOrgTab(page, L = LEGACY) {
   // A hidden tab of a stale view does not count: clicking it opens nothing.
-  const tab = page.locator('[role="tab"]').filter({ hasText: ORG_TAB, visible: true }).first();
+  const tab = page.locator('[role="tab"]').filter({ hasText: L.rx.orgTab, visible: true }).first();
   if ((await tab.count().catch(() => 0)) === 0) return false;
 
   if ((await tab.getAttribute('aria-selected').catch(() => null)) !== 'true') {
@@ -174,16 +194,21 @@ async function ensureOrgTab(page) {
     // Ready when the focus section exists, not when the clock says 2.5s.
     await page
       .waitForFunction(
-        () =>
-          Array.from(document.querySelectorAll('section[aria-label]')).some((s) => {
+        (labels) => {
+          const pat = (key, dflt) => {
+            const list = Array.isArray(labels?.[key]) ? labels[key].filter((x) => typeof x === 'string' && x) : [];
+            return list.length ? list.map((x) => '(?:' + x + ')').join('|') : dflt;
+          };
+          const READY = new RegExp(
+            pat('sectionFocus', 'foco|focus') + '|' + pat('sectionDirectReports', 'relat[oó]rios diretos|direct report'),
+            'i',
+          );
+          return Array.from(document.querySelectorAll('section[aria-label]')).some((s) => {
             const r = s.getBoundingClientRect();
-            return (
-              r.width > 2 &&
-              r.height > 2 &&
-              /foco|focus|relat[oó]rios diretos|direct report/i.test(s.getAttribute('aria-label') || '')
-            );
-          }),
-        undefined,
+            return r.width > 2 && r.height > 2 && READY.test(s.getAttribute('aria-label') || '');
+          });
+        },
+        L.ready,
         { timeout: 10_000 },
       )
       .catch(() => {});
@@ -219,6 +244,7 @@ async function escalateClicks(page, onStep) {
 }
 
 async function openProfileCardOnce(page, config, onStep, memory = {}) {
+  const L = labelsOf(config);
   const attempts = [
     ...(config.profileCardTriggers ?? []).map((selector) => ({ action: 'click', selector })),
     ...(config.profileCardHovers ?? []).map((selector) => ({ action: 'hover', selector })),
@@ -274,12 +300,12 @@ async function openProfileCardOnce(page, config, onStep, memory = {}) {
     // was the wrong one.
     await page
       .locator('[role="tab"]')
-      .filter({ hasText: ORG_TAB, visible: true })
+      .filter({ hasText: L.rx.orgTab, visible: true })
       .first()
       .waitFor({ state: 'visible', timeout: cardWait })
       .catch(() => {});
 
-    if (await ensureOrgTab(page)) {
+    if (await ensureOrgTab(page, L)) {
       record(selector, true);
       memory.winner = { action, selector };
       onStep(`profile card opened and confirmed (${action} on ${selector})`);
@@ -304,18 +330,18 @@ async function openProfileCardOnce(page, config, onStep, memory = {}) {
     if (!(await menu.isVisible().catch(() => false))) continue;
 
     await menu.click({ timeout: 5000 }).catch(() => {});
-    const item = page.locator('[role="menuitem"]').filter({ hasText: /perfil|profile/i }).first();
+    const item = page.locator('[role="menuitem"]').filter({ hasText: L.rx.menuProfile }).first();
     await item.waitFor({ state: 'visible', timeout: 4000 }).catch(() => {});
 
     if (await item.isVisible().catch(() => false)) {
       await item.click({ timeout: 5000 }).catch(() => {});
       await page
         .locator('[role="tab"]')
-        .filter({ hasText: ORG_TAB, visible: true })
+        .filter({ hasText: L.rx.orgTab, visible: true })
         .first()
         .waitFor({ state: 'visible', timeout: 5000 })
         .catch(() => {});
-      if (await ensureOrgTab(page)) {
+      if (await ensureOrgTab(page, L)) {
         onStep(`card opened through the "..." menu (${trigger})`);
         return true;
       }
@@ -325,6 +351,14 @@ async function openProfileCardOnce(page, config, onStep, memory = {}) {
   }
 
   return false;
+}
+
+const labelCache = new WeakMap();
+/** The labels of a config, built once per config object. */
+function labelsOf(config) {
+  if (!config || typeof config !== 'object') return LEGACY;
+  if (!labelCache.has(config)) labelCache.set(config, makeLabels(config.labels));
+  return labelCache.get(config);
 }
 
 /** Did the chat really open? Tells "wrong e-mail" apart from "card did not open". */
@@ -350,6 +384,51 @@ async function visibleTabs(page) {
         .slice(0, 8),
     )
     .catch(() => []);
+}
+
+/** The aria-labels of the org chart sections on screen, clipped: Teams UI words. */
+async function visibleSections(page) {
+  return page
+    .evaluate(() =>
+      Array.from(document.querySelectorAll('section[aria-label]'))
+        .filter((el) => {
+          const r = el.getBoundingClientRect();
+          return r.width > 2 && r.height > 2;
+        })
+        .map((el) => (el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().slice(0, 32))
+        .filter(Boolean)
+        .slice(0, 8),
+    )
+    .catch(() => []);
+}
+
+/**
+ * One line a user can paste into the "Teams language and labels" editor: which
+ * label lists were tried and what is actually on screen. Only Teams UI words (tab
+ * names, section aria-labels); the focus person's name, when known, is cut out of
+ * a section label in case Teams put it there.
+ */
+export async function labelDiagnostics(page, L, { sections = false, seenSections, name } = {}) {
+  const clip = (list) => {
+    const text = list.join(' | ');
+    return text.length > 110 ? `${text.slice(0, 107)}...` : text;
+  };
+  const tried = [`orgTab [${clip(L.src.orgTab)}]`];
+  if (sections) {
+    tried.push(`sectionFocus [${clip(L.src.sectionFocus)}]`, `sectionDirectReports [${clip(L.src.sectionDirectReports)}]`);
+  }
+  const words = (name ?? '').toLowerCase().split(/[^\p{L}]+/u).filter((w) => w.length >= 3);
+  const noName = (label) => {
+    const lower = label.toLowerCase();
+    return words.some((w) => lower.includes(w)) ? '(contains a name, hidden)' : label;
+  };
+  const tabs = await visibleTabs(page);
+  const seen = [`tabs [${tabs.join(' | ') || 'none'}]`];
+  if (sections) {
+    const found = seenSections ?? (await visibleSections(page));
+    seen.push(`sections [${found.map((l) => noName(l.slice(0, 32))).join(' | ') || 'none'}]`);
+  }
+  return `labels tried: ${tried.join(', ')}; seen on screen: ${seen.join(', ')}`;
 }
 
 /** Lists what was clickable in the header, so I can stop guessing selectors. */
@@ -387,9 +466,6 @@ async function inspectHeader(page) {
 // to find 12 fields, 0 e-mails and 0 phones, which is what a real crawl
 // recorded, is the kind of expense that is paid once per person and vanishes
 // into the total.
-const CHAT_TABS =
-  /chat|arquivo|file|compartilhad|shared|recap|enredo|storyline|adicionar|nota|note|atividade|activity|tarefa|task|reuni[aão]|meeting|m[ií]dia|media|imagen|image/i;
-
 /**
  * Is this a tab with content, or a control of the tab bar?
  *
@@ -408,16 +484,23 @@ export function contentTab(text) {
 
 // Scoped to the org chart sections: outside them there is "Exibir mais
 // aplicativos", from the Teams bar, which has nothing to do with people.
-const MORE_BUTTONS =
-  'section[aria-label] button[aria-label*="ostrar mais"], ' +
-  'section[aria-label] button[aria-label*="xibir mais"], ' +
-  'section[aria-label] button[aria-label*="how more"]';
+// A text match cannot be a CSS selector, so this runs in the page and returns the
+// distinct aria-labels of the section buttons that say "show more".
+const MORE_BUTTON_LABELS = (arg) => {
+  const L = (arg && arg.labels) || arg || {};
+  const list = Array.isArray(L.showMore) ? L.showMore.filter((x) => typeof x === 'string' && x) : [];
+  const SHOW_MORE = new RegExp(list.length ? list.map((x) => '(?:' + x + ')').join('|') : 'mostrar mais|exibir mais|show more', 'i');
+  const out = [];
+  for (const b of document.querySelectorAll('section[aria-label] button[aria-label]')) {
+    const label = b.getAttribute('aria-label') || '';
+    if (SHOW_MORE.test(label) && !out.includes(label)) out.push(label);
+  }
+  return out;
+};
 
 // "Exibir mais pessoas trabalhando com X" opens the peers list, which does not
-// go into the org chart. Each of those clicks cost a round trip and up to 4s of
-// waiting to load people who would be discarded right after.
-const IRRELEVANT_MORE =
-  /aplicativo|app|arquivo|file|mensagem|message|canal|channel|trabalha(ndo|m) com|working with/i;
+// go into the org chart (labels.irrelevantMore). Each of those clicks cost a round
+// trip and up to 4s of waiting to load people who would be discarded right after.
 
 /**
  * Opens the lists the interface left collapsed.
@@ -426,20 +509,21 @@ const IRRELEVANT_MORE =
  * and "Exibir mais pessoas trabalhando com X". Without clicking those buttons,
  * the reading is silently incomplete, which is the worst kind of incomplete.
  */
-async function expandLists(page, step) {
+async function expandLists(page, step, L = LEGACY) {
   let expanded = 0;
   const alreadyTried = new Set();
 
   for (let round = 0; round < 6; round++) {
-    const buttons = page.locator(MORE_BUTTONS);
-    const total = await buttons.count().catch(() => 0);
+    const texts = (await page.evaluate(MORE_BUTTON_LABELS, L.more).catch(() => [])) ?? [];
 
     let target;
     let label = '';
-    for (let i = 0; i < total; i++) {
-      const candidate = buttons.nth(i);
-      const text = (await candidate.getAttribute('aria-label').catch(() => '')) ?? '';
-      if (IRRELEVANT_MORE.test(text) || alreadyTried.has(text)) continue;
+    for (const text of texts) {
+      if (L.rx.irrelevantMore.test(text) || alreadyTried.has(text)) continue;
+      const candidate = page
+        .locator(`section[aria-label] button${ariaSelector(text)}`)
+        .filter({ visible: true })
+        .first();
       if (!(await candidate.isVisible().catch(() => false))) continue;
       target = candidate;
       label = text;
@@ -482,7 +566,7 @@ async function expandLists(page, step) {
  *      behind "Mostrar mais" is no longer in the HTML. Expanding again
  *      recovers it.
  */
-async function findButton(page, person, step) {
+async function findButton(page, person, step, L = LEGACY) {
   const index = person.openIndex ?? 0;
 
   const candidates = () => {
@@ -515,7 +599,7 @@ async function findButton(page, person, step) {
   const found = await attempt();
   if (found) return found;
 
-  const expanded = await expandLists(page, () => {});
+  const expanded = await expandLists(page, () => {}, L);
   if (!expanded) return undefined;
   step('   the list had collapsed; I reopened it and searched again');
   return attempt();
@@ -525,7 +609,7 @@ async function findButton(page, person, step) {
  * Goes through the card's other tabs ("Visao geral", "Contato") to gather
  * e-mail, phone and the rest. Returns to the Organização tab when done.
  */
-async function collectDetails(page, step, returnToOrgTab = true, expectedName = undefined) {
+async function collectDetails(page, step, returnToOrgTab = true, expectedName = undefined, L = LEGACY) {
   const gathered = { emails: new Set(), phones: new Set(), lines: [], fields: {} };
   // Who the card claimed to be, so the caller can check it is really the person
   // asked for. Without it, a card that did not change went unnoticed.
@@ -538,7 +622,7 @@ async function collectDetails(page, step, returnToOrgTab = true, expectedName = 
   for (let i = 0; i < total; i++) {
     const tab = tabs.nth(i);
     const text = (await tab.textContent().catch(() => '')) ?? '';
-    if (ORG_TAB.test(text) || CHAT_TABS.test(text) || !contentTab(text)) continue;
+    if (L.rx.orgTab.test(text) || L.rx.chatTabs.test(text) || !contentTab(text)) continue;
 
     await tab.click({ timeout: 5000 }).catch(() => {});
 
@@ -560,7 +644,7 @@ async function collectDetails(page, step, returnToOrgTab = true, expectedName = 
       await marker.dispose().catch(() => {});
     }
 
-    const details = await page.evaluate(readPersonDetails, expectedName ?? null).catch(() => undefined);
+    const details = await page.evaluate(readPersonDetails, { expectedName: expectedName ?? null, labels: L.details }).catch(() => undefined);
     if (!details) continue;
 
     for (const email of details.emails) gathered.emails.add(email);
@@ -573,7 +657,7 @@ async function collectDetails(page, step, returnToOrgTab = true, expectedName = 
     step(`   tab "${text.trim().slice(0, 20)}": ${fieldCount} fields, ${details.emails.length} e-mails, ${details.phones.length} phones`);
   }
 
-  if (returnToOrgTab) await ensureOrgTab(page);
+  if (returnToOrgTab) await ensureOrgTab(page, L);
   return {
     name: nameOnCard,
     scope: scope ?? 'card',
@@ -659,7 +743,7 @@ async function reopenSeed(page, config, seedEmail, step, memory, seedFocus) {
   if (seedFocus) {
     await page.keyboard.press('Escape').catch(() => {});
     if (await openProfileCard(page, config, () => {}, memory)) {
-      const focus = await page.evaluate(FOCUS_IN_PAGE).catch(() => null);
+      const focus = await page.evaluate(FOCUS_IN_PAGE, labelsOf(config).focus).catch(() => null);
       if (focus && focus === seedFocus) {
         step('   went back to the starting person without reloading Teams');
         return true;
@@ -763,6 +847,7 @@ export async function crawlOrgDom({
   shouldStop = () => false,
 }) {
   const step = (message) => onProgress({ type: 'step', message });
+  const L = labelsOf(config);
   const visited = new Set();
   const truncated = new Set();
   const rechecks = new Map();
@@ -873,8 +958,11 @@ export async function crawlOrgDom({
     for (const c of candidates.slice(0, 18)) {
       step(`   <${c.tag}> data-tid=${c.tid ?? '-'} aria-label=${c.label ?? '-'}`);
     }
+    // If Teams runs in a language the labels do not cover, the org tab is on
+    // screen under another name: this line is what to copy into the editor.
+    step(`   ${await labelDiagnostics(page, L)}`);
     return {
-      error: 'could not open the profile card. The list above shows what was clickable: the right trigger is among them.',
+      error: 'could not open the profile card. The list above shows what was clickable: the right trigger is among them. If your Teams is not in English or Portuguese, the tab names in the "labels tried" line are what to add under Advanced: Teams language and labels.',
       candidates,
     };
   }
@@ -883,8 +971,8 @@ export async function crawlOrgDom({
 
   /** Is the card on screen showing `name` on the Organização tab? */
   const focusIs = async (name) => {
-    if (!(await ensureOrgTab(page))) return false;
-    const now = await page.evaluate(readOrgPanel).catch(() => undefined);
+    if (!(await ensureOrgTab(page, L))) return false;
+    const now = await page.evaluate(readOrgPanel, L.panel).catch(() => undefined);
     return Boolean(now?.focus?.name) && isSamePerson(now.focus.name, name);
   };
 
@@ -910,14 +998,14 @@ export async function crawlOrgDom({
 
       let reached = true;
       for (const hop of path.slice(anchor + 1)) {
-        const button = hop.report && (await findButton(page, hop.report, step));
+        const button = hop.report && (await findButton(page, hop.report, step, L));
         if (!button) {
           reached = false;
           break;
         }
-        const focusBefore = await page.evaluate(FOCUS_IN_PAGE).catch(() => null);
+        const focusBefore = await page.evaluate(FOCUS_IN_PAGE, L.focus).catch(() => null);
         await button.click({ timeout: 8000 }).catch(() => {});
-        await waitForFocusChange(page, focusBefore, focusPace.limit());
+        await waitForFocusChange(page, focusBefore, focusPace.limit(), L);
         if (!(await focusIs(hop.name))) {
           reached = false;
           break;
@@ -952,16 +1040,17 @@ export async function crawlOrgDom({
     if (shouldStop() || isFull()) return;
 
     // Before reading: open what the interface collapsed, otherwise the reading lies.
-    await timed('lists', () => expandLists(page, step));
+    await timed('lists', () => expandLists(page, step, L));
 
-    const reading = await page.evaluate(readOrgPanel).catch(() => undefined);
+    const reading = await page.evaluate(readOrgPanel, L.panel).catch(() => undefined);
     if (!reading?.focus) {
       step('panel without a person in focus, going back');
+      step(`   ${await labelDiagnostics(page, L, { sections: true, seenSections: reading?.sectionsSeen?.map((l) => l.slice(0, 32)) })}`);
       return;
     }
 
     if (depth === 0 && !seedFocus) {
-      seedFocus = (await page.evaluate(FOCUS_IN_PAGE).catch(() => null)) ?? undefined;
+      seedFocus = (await page.evaluate(FOCUS_IN_PAGE, L.focus).catch(() => null)) ?? undefined;
     }
 
     // If we are not going to descend from here, there is no reason to go back
@@ -987,7 +1076,7 @@ export async function crawlOrgDom({
       step(`   ${reading.focus.name} was already read in a previous crawl; I did not reopen the tabs`);
     } else {
       details = await timed('details', () =>
-        collectDetails(page, step, needsOrgTab, reading.focus.name).catch(() => undefined),
+        collectDetails(page, step, needsOrgTab, reading.focus.name, L).catch(() => undefined),
       );
     }
 
@@ -1004,8 +1093,8 @@ export async function crawlOrgDom({
       details = undefined;
     }
 
-    const fromCard = details ? mapFields(details.fields) : undefined;
-    const fromLines = details ? classifyLines(details.lines, reading.focus.name) : undefined;
+    const fromCard = details ? mapFields(details.fields, L.src) : undefined;
+    const fromLines = details ? classifyLines(details.lines, reading.focus.name, L.src) : undefined;
     const email = details ? pickEmail(reading.focus.name, details.emails) : undefined;
 
     // An empty field with a reason on screen is worth more than a field filled
@@ -1094,8 +1183,8 @@ export async function crawlOrgDom({
     // A truncated peers list is not a loss: it does not go into the org chart.
     // Warning about it led people to think hierarchy was missing when it was not.
     for (const warning of reading.truncated ?? []) {
-      if (/trabalha(ndo|m) com|working with/i.test(warning)) continue;
-      if (/gerente|pessoa/i.test(warning)) truncated.add(warning);
+      if (L.rx.peersMore.test(warning)) continue;
+      if (L.rx.truncatedPeople.test(warning)) truncated.add(warning);
     }
 
     // Direct reports descend the tree. Managers and peers, in full mode, are
@@ -1150,7 +1239,7 @@ export async function crawlOrgDom({
 
       step(`${descends ? 'level ' + (depth + 1) : 'details'}: opening the profile of ${report.name}`);
 
-      const button = await findButton(page, report, step);
+      const button = await findButton(page, report, step, L);
       if (!button) {
         step(`   ${report.name}'s button vanished from the screen, skipping`);
         // What the page held at that moment: a copy that exists but is hidden,
@@ -1168,7 +1257,7 @@ export async function crawlOrgDom({
             return { all: all.length, shown: shown.length };
           }, report.openLabel ?? '')
           .catch(() => null);
-        const onScreen = await page.evaluate(FOCUS_IN_PAGE).catch(() => null);
+        const onScreen = await page.evaluate(FOCUS_IN_PAGE, L.focus).catch(() => null);
         step(
           `   (${seen?.all ?? '?'} with that label in the page, ${seen?.shown ?? '?'} visible; ` +
             `profile on screen: ${onScreen ?? 'none'})`,
@@ -1177,22 +1266,22 @@ export async function crawlOrgDom({
         continue;
       }
 
-      const focusBefore = await page.evaluate(FOCUS_IN_PAGE).catch(() => null);
+      const focusBefore = await page.evaluate(FOCUS_IN_PAGE, L.focus).catch(() => null);
       await timed('navigation', async () => {
         await button.click({ timeout: 8000 }).catch(() => {});
         const t0 = Date.now();
-        let switched = await waitForFocusChange(page, focusBefore, focusPace.limit());
+        let switched = await waitForFocusChange(page, focusBefore, focusPace.limit(), L);
         // Extension only: the verified step failed, so retry it once with trusted clicks.
         if (!switched && (await escalateClicks(page, step))) {
           await button.click({ timeout: 8000 }).catch(() => {});
-          switched = await waitForFocusChange(page, focusBefore, focusPace.limit());
+          switched = await waitForFocusChange(page, focusBefore, focusPace.limit(), L);
         }
         recordSwitch(Date.now() - t0, switched);
         if (switched) focusPace.record(Date.now() - t0);
       });
 
       // Switching profile usually resets the tab to "Visao geral".
-      if (await ensureOrgTab(page)) {
+      if (await ensureOrgTab(page, L)) {
         // The origin only follows the direct reports: it is the one edge this
         // panel states without ambiguity, and therefore the only one we know
         // how to correct.
@@ -1202,19 +1291,20 @@ export async function crawlOrgDom({
         await visit(depth + 1, descends, childOrigin, path, report);
       } else {
         step(`   the Organização tab did not open for ${report.name}`);
+        step(`   ${await labelDiagnostics(page, L, { name: report.name })}`);
       }
 
       // The click may never have left this node: the switch timed out and the
       // child's visit read us again. Pressing "back" then would leave it.
       if (await focusIs(here.name)) continue;
 
-      const goBack = page.getByLabel(BACK_BUTTON).filter({ visible: true }).first();
+      const goBack = page.getByLabel(L.rx.backButton).filter({ visible: true }).first();
       if (await goBack.isVisible().catch(() => false)) {
         await timed('navigation', async () => {
-          const focusBeforeBack = await page.evaluate(FOCUS_IN_PAGE).catch(() => null);
+          const focusBeforeBack = await page.evaluate(FOCUS_IN_PAGE, L.focus).catch(() => null);
           await goBack.click({ timeout: 5000 }).catch(() => {});
           const backT = Date.now();
-          const wentBack = await waitForFocusChange(page, focusBeforeBack, focusPace.limit());
+          const wentBack = await waitForFocusChange(page, focusBeforeBack, focusPace.limit(), L);
           recordSwitch(Date.now() - backT, wentBack);
           if (!wentBack) step('   "back" did not change the profile on screen');
           if (wentBack) focusPace.record(Date.now() - backT);
