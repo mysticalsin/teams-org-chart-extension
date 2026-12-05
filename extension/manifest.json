@@ -1,0 +1,34 @@
+{
+  "manifest_version": 3,
+  "name": "Teams Org Chart",
+  "version": "0.4.0",
+  "description": "Maps your company's org chart from Teams web, using your own signed-in session. Everything stays in this browser.",
+  "permissions": ["storage", "unlimitedStorage", "scripting", "sidePanel"],
+  "optional_permissions": ["debugger"],
+  "host_permissions": [
+    "https://teams.microsoft.com/*",
+    "https://teams.cloud.microsoft/*"
+  ],
+  "side_panel": {
+    "default_path": "app.html"
+  },
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "Teams Org Chart",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "32": "icons/icon-32.png",
+      "48": "icons/icon-48.png",
+      "128": "icons/icon-128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon-16.png",
+    "32": "icons/icon-32.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  }
+}

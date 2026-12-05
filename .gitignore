@@ -7,3 +7,4 @@ dist/
 !test/fixtures/*.csv
 *.xlsx
 .DS_Store
+e2e/.last-run.log
