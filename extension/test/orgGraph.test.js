@@ -105,4 +105,18 @@ test('cheat sheet html carries the organigram fields and no invented phone', () 
   assert.match(html, /Sao Paulo|Recife/);
   assert.doesNotMatch(html, /\+55 11 5550-0000/);
   assert.doesNotMatch(html, /l['’]or[eé]al/i);
+  const again = toCheatSheet(graph, { title: 'Contoso' });
+  assert.equal(again, html);
+});
+
+test('a later clock does not change the workbook or the organigram', () => {
+  const graph = syntheticOrg(20);
+  for (const person of Object.values(graph.people)) person.crawledAt = '2020-01-01T00:00:00.000Z';
+  const html = toCheatSheet(graph, { title: 'Contoso' });
+  const workbook = Buffer.from(toWorkbookBytes(graph)).toString('base64');
+  for (const person of Object.values(graph.people)) person.crawledAt = '2030-06-01T15:04:05.000Z';
+  assert.equal(toCheatSheet(graph, { title: 'Contoso' }), html);
+  assert.equal(Buffer.from(toWorkbookBytes(graph)).toString('base64'), workbook);
+  assert.doesNotMatch(html, /2020-01-01|2030-06-01/);
+  assert.doesNotMatch(Buffer.from(workbook, 'base64').toString('utf8'), /2020-01-01|2030-06-01/);
 });

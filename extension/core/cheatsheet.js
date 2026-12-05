@@ -24,6 +24,14 @@ function countBelow(id, people, path) {
   return total;
 }
 
+function textOrder(a, b) {
+  const left = a ?? '';
+  const right = b ?? '';
+  if (left < right) return -1;
+  if (left > right) return 1;
+  return 0;
+}
+
 function modelOf(graph, options) {
   const org = buildOrgGraph(graph);
   const people = Object.values(org.people).map((person) => ({
@@ -45,21 +53,29 @@ function modelOf(graph, options) {
     completeness: person.completenessScore,
     depth: person.hierarchyDepth,
     namesake: person.namesake,
-    capturedAt: person.capturedAt,
     source: person.source,
     below: countBelow(person.id, org.people, new Set()),
     directReportCount: person.directReportCount,
   }));
+  const byId = Object.fromEntries(people.map((person) => [person.id, person]));
+  for (const person of people) {
+    person.reports.sort((a, b) => textOrder(byId[a]?.name, byId[b]?.name) || textOrder(a, b));
+    person.extras.sort((a, b) => textOrder(a.label, b.label) || textOrder(a.value, b.value));
+    person.otherEmails = [...person.otherEmails].sort(textOrder);
+  }
+  people.sort((a, b) => textOrder(a.name, b.name) || textOrder(a.email, b.email) || textOrder(a.id, b.id));
   const counts = {};
   for (const person of people) {
     if (!person.company) continue;
     counts[person.company] = (counts[person.company] || 0) + 1;
   }
-  const common = Object.entries(counts).sort((a, b) => b[1] - a[1])[0];
+  const common = Object.entries(counts).sort((a, b) => b[1] - a[1] || textOrder(a[0], b[0]))[0];
   const depths = people.map((p) => p.depth).filter((d) => d != null);
   return {
     title: options.title || (common ? common[0] : 'Organigram'),
-    generatedAt: options.generatedAt || new Date().toISOString(),
+    // Only a caller-supplied stamp. The clock would make the same capture
+    // download as a different file every time.
+    generatedAt: options.generatedAt || null,
     seed: graph?.seed || null,
     stats: {
       people: people.length,
@@ -73,13 +89,13 @@ function modelOf(graph, options) {
       cycles: org.stats.cycles,
       hierarchyCompleteness: org.stats.hierarchyCompleteness,
     },
-    issues: org.issues,
+    issues: [...org.issues].sort((a, b) => textOrder(JSON.stringify(a), JSON.stringify(b))),
     people,
     relationships: org.relationships.map((rel) => ({
       personId: rel.personId,
       managerId: rel.managerId,
       type: rel.relationshipType,
-    })),
+    })).sort((a, b) => textOrder(a.managerId, b.managerId) || textOrder(a.personId, b.personId) || textOrder(a.type, b.type)),
   };
 }
 
@@ -460,7 +476,6 @@ const CLIENT = `
     var meta = section('Capture');
     kv(meta, [
       { label: 'Source', value: p.source || 'dom' },
-      { label: 'Captured', value: p.capturedAt },
       { label: 'Depth', value: p.depth == null ? '' : String(p.depth) },
       { label: 'Below', value: String(p.below || 0) },
       { label: 'Reports', value: String(p.directReportCount || 0) },
@@ -760,7 +775,7 @@ const CLIENT = `
 export function toCheatSheet(graph, options = {}) {
   const model = modelOf(graph, options);
   const data = JSON.stringify(model).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
-  const when = esc(model.generatedAt);
+  const when = model.generatedAt ? ` · ${esc(model.generatedAt)}` : '';
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -789,7 +804,7 @@ try {
   <header class="topbar">
     <div>
       <h1>${esc(model.title)}</h1>
-      <div class="sub">${model.people.length} people · ${when}</div>
+      <div class="sub">${model.people.length} people${when}</div>
     </div>
     <input class="search" id="q" type="search" placeholder="Search name, title, email, department, location" aria-label="Search people">
   </header>

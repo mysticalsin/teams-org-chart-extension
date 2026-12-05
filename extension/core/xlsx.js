@@ -154,10 +154,9 @@ const PEOPLE_COLUMNS = [
   ['completeness', (p) => p.completenessScore == null ? null : String(Math.round(p.completenessScore * 100) / 100)],
   ['missing_fields', (p) => p.missingFields?.length ? p.missingFields.join(', ') : null],
   ['extra_fields', (p) => {
-    const extra = Object.entries(p.extras ?? {});
+    const extra = Object.entries(p.extras ?? {}).sort(([a], [b]) => textOrder(a, b));
     return extra.length ? extra.map(([label, value]) => `${label}=${value}`).join(' | ') : null;
   }],
-  ['captured_at', (p) => p.capturedAt],
   ['source', (p) => p.source],
 ];
 
@@ -171,6 +170,15 @@ const RELATION_COLUMNS = [
   ['relationship_type', (r) => r.relationshipType],
   ['source', (r) => r.source],
 ];
+
+/** Code-point order, so two machines do not reshuffle rows by locale. */
+function textOrder(a, b) {
+  const left = a ?? '';
+  const right = b ?? '';
+  if (left < right) return -1;
+  if (left > right) return 1;
+  return 0;
+}
 
 function table(columns, records, org) {
   const header = columns.map(([name]) => name);
@@ -223,8 +231,8 @@ const STYLES = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 /** @returns {Uint8Array} */
 export function toWorkbookBytes(graph) {
   const org = buildOrgGraph(graph);
-  const people = Object.values(org.people).sort((a, b) => (a.fullName || a.id).localeCompare(b.fullName || b.id));
-  const relationships = [...org.relationships].sort((a, b) => a.managerId.localeCompare(b.managerId) || a.personId.localeCompare(b.personId));
+  const people = Object.values(org.people).sort((a, b) => textOrder(a.fullName || a.id, b.fullName || b.id) || textOrder(a.email, b.email) || textOrder(a.id, b.id));
+  const relationships = [...org.relationships].sort((a, b) => textOrder(a.managerId, b.managerId) || textOrder(a.personId, b.personId));
   return zipStore([
     file('[Content_Types].xml', CONTENT_TYPES),
     file('_rels/.rels', ROOT_RELS),
