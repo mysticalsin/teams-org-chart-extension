@@ -23,6 +23,7 @@ import {
   explainEmails,
   isSamePerson,
   isSameFocus,
+  sharesName,
   classifyLines,
   mapFields,
 } from './scrape.js';
@@ -933,12 +934,18 @@ async function collectDetails(page, step, returnToOrgTab = true, expectedName = 
  *
  * `collect` and `escalate` are injected so the policy runs without a page.
  */
-export async function collectVerified({ collect, expectedName, escalate, step }) {
+export async function collectVerified({ collect, expectedName, escalate, step, recover }) {
   const wrongCard = (d) => Boolean(d?.name) && !isSamePerson(expectedName, d.name);
   let details = await collect();
   if (wrongCard(details)) {
     step(`   the open card was ${details.name}'s, not ${expectedName}'s`);
     if (await escalate()) details = await collect();
+  }
+  // Still the wrong card: Teams is showing somebody else (a Back that landed elsewhere, a stray open).
+  // Go back to the person we mean (the caller knows how) and read once more, instead of losing the data.
+  if (wrongCard(details) && recover) {
+    step(`   going back to ${expectedName}'s card to read it again`);
+    if (await recover()) details = await collect();
   }
   if (wrongCard(details)) {
     step(`   the open card was ${details.name}'s, not ${expectedName}'s; ignored that data`);
@@ -1624,6 +1631,20 @@ export async function crawlOrgDom({
    * of his panel that opened this person: what `returnTo` replays when Teams
    * loses its own "back".
    */
+  /**
+   * The LOCATION INVARIANT: before any action that depends on the card on screen (reading details,
+   * finding the reports' rows, opening the next report), the card must be the one of the last person
+   * of `path`, on a profile (the Organization tab exists: the chat view has none). When it is not, go
+   * back to that person (deep link by e-mail, else the path from the nearest ancestor with one, else a
+   * repeated climb) before doing anything. Cheap when already there.
+   */
+  async function ensureOn(path, why) {
+    const node = path.at(-1);
+    if (await focusIs(node.name)) return true;
+    step(`   not on ${node.name}'s card (${why}); going back to it`);
+    return timed('recovery', () => returnTo(path));
+  }
+
   async function visit(depth, descend = true, origin = undefined, trail = [], openedBy = undefined) {
     if (shouldStop() || isFull()) return;
 
@@ -1635,6 +1656,14 @@ export async function crawlOrgDom({
       step('panel without a person in focus, going back');
       step(`   ${await labelDiagnostics(page, L, { sections: true, seenSections: reading?.sectionsSeen, name: reading?.focus?.name })}`);
       return;
+    }
+
+    // The click that brought us here must have landed on the person we clicked. A card of somebody
+    // with no word in common is a desync (a stray open, a Back that went elsewhere): hand it back to the
+    // parent, which goes back to its own card and tries once more.
+    if (depth > 0 && openedBy && !sharesName(reading.focus.name, openedBy.name)) {
+      step(`   the card on screen is ${reading.focus.name}'s, not ${openedBy.name}'s (the click landed elsewhere)`);
+      return 'desync';
     }
 
     if (depth === 0 && !seedFocus) {
@@ -1659,6 +1688,13 @@ export async function crawlOrgDom({
     const known = graph.people[likelyKey];
     const alreadyRead = wasReadBefore(graph, visited, likelyKey);
 
+    // Where this person sits, for getting back to them when Teams shows somebody else. Their e-mail
+    // is used the moment it is known (a deep link is cheaper than replaying a path).
+    const pathToHere = [
+      ...trail,
+      { name: reading.focus.name, email: depth === 0 ? rootEmail : known?.email, report: openedBy },
+    ];
+
     let details;
     if (alreadyRead) {
       step(`   ${reading.focus.name} was already read in a previous crawl; I did not reopen the tabs`);
@@ -1668,11 +1704,18 @@ export async function crawlOrgDom({
       // would end up in the profile of someone who was never opened. In the CSV
       // this showed up as the e-mail of whoever ran the crawl filling the
       // "manager" column for half the organization.
+      // LOCATION INVARIANT: details are read only from this person's own card.
+      if (!(await ensureOn(pathToHere, 'before reading the details'))) {
+        step(`   could not get back to ${reading.focus.name}'s card; ending this branch`);
+        lostBranches++;
+        return;
+      }
       details = await timed('details', () =>
         collectVerified({
           collect: () => collectDetails(page, step, needsOrgTab, reading.focus.name, L).catch(() => undefined),
           expectedName: reading.focus.name,
           escalate: () => escalateClicks(page, step),
+          recover: () => timed('recovery', () => returnTo(pathToHere)),
           step,
         }),
       );
@@ -1788,6 +1831,7 @@ export async function crawlOrgDom({
     // visited only to fill in their data, without opening new branches, or the
     // crawl would grow out of control.
     const toVisit = [];
+    const retriedOnce = new Set();
     if (descend && depth < maxDepth) {
       for (const p of reading.directReports) toVisit.push({ person: p, descends: true });
     }
@@ -1832,6 +1876,13 @@ export async function crawlOrgDom({
         const suspicious = repeatedInList || changedManager;
         if (!suspicious || !canRecheck(childKey)) continue;
         step(`   ${report.name} appeared before; checking whether it is the same person`);
+      }
+
+      // The reports' rows are only on this person's card: be on it before looking for one.
+      if (!(await ensureOn(path, `before opening ${report.name}`))) {
+        step(`   could not get back to ${here.name}; ending this branch`);
+        lostBranches++;
+        return;
       }
 
       step(`${descends ? 'level ' + (depth + 1) : 'details'}: opening the profile of ${report.name}`);
@@ -1883,10 +1934,24 @@ export async function crawlOrgDom({
         const childOrigin = descends
           ? { managerKey: key, exclusive: !repeatedInList, previousManagerKey: previousManager.get(childKey) }
           : undefined;
-        await visit(depth + 1, descends, childOrigin, path, report);
+        const outcome = await visit(depth + 1, descends, childOrigin, path, report);
+        // The click landed on somebody else: one more try, after going back to this person's card.
+        if (outcome === 'desync' && !retriedOnce.has(childKey)) {
+          retriedOnce.add(childKey);
+          toVisit.push({ person: report, descends });
+        } else if (outcome === 'desync') {
+          skipped++;
+        }
       } else {
-        step(`   the Organização tab did not open for ${report.name}`);
+        step(`   the Organização tab did not open for ${report.name} (a chat view, or a card without that tab)`);
         step(`   ${await labelDiagnostics(page, L, { name: report.name })}`);
+        // Not on a profile: back to this person's card (below), and one more try at the report.
+        if (!retriedOnce.has(childKey)) {
+          retriedOnce.add(childKey);
+          toVisit.push({ person: report, descends });
+        } else {
+          skipped++;
+        }
       }
 
       // The click may never have left this node: the switch timed out and the

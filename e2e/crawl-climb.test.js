@@ -257,6 +257,37 @@ test('trusted mode, real tenant card: contact fields only on the Profile tab, Ba
   assertFieldCoverage(await readOrg(app));
 });
 
+test('trusted mode, desync: Back lands on the grandparent or does nothing, some opens land on the chat; everybody is opened exactly', { timeout: 420_000 }, async () => {
+  copy = trustedCopy();
+  h = await launch({
+    extensionDir: copy,
+    grantDebugger: true,
+    teams: {
+      trustedCardOnly: true, managersTrustedOnly: true, nearestManagerOnly: true, realCardLayout: true, profileTab: true,
+      backWorksEvery: 2, backWrongEvery: 2, chatOpenEvery: 5,
+    },
+  });
+  const { app } = await openTabs(h);
+  await createCompany(app, 'Climb Desync');
+  await startCrawl(app, LEAF, { startFrom: 'top', depth: 'unlimited' });
+
+  const final = await waitFinal(app, 400_000);
+  assert.equal(final.type, 'done', JSON.stringify(final));
+  assert.equal(final.lostBranches, 0, '0 lost branches');
+  assert.equal(final.skipped, 0);
+  assert.equal(final.visited, PEOPLE.length, 'every report opened');
+  assert.doesNotMatch(await logOf(app), /ignored that data/, 'no card was read as somebody else');
+  assert.equal(h.fake.stats['button-chat'] ?? 0, 0);
+
+  const graph = await readOrg(app);
+  assertFieldCoverage(graph);
+  // No wrong attribution: every manager link is the fixture's.
+  for (const person of PEOPLE.filter((q) => q.manager)) {
+    const node = Object.values(graph.people).find((p) => p.email === person.email);
+    assert.equal(graph.people[node.managerKey]?.email, person.manager, `${person.email} manager`);
+  }
+});
+
 test('harness: two fresh companies in one session, the seed filled each time', { timeout: 420_000 }, async () => {
   h = await launch({ grantDebugger: false });
   const { app } = await openTabs(h);

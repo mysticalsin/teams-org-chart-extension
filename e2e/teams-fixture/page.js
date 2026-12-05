@@ -14,7 +14,8 @@
  *
  * State lives in JS, keyed by e-mail. window.__FIXTURE = { people, peers, me, options } is set by index.js.
  * Options: trustedCardOnly (the avatar ignores synthetic clicks), managersTrustedOnly (the entries of the
- * Managers list switch the card like any other, but ignore synthetic clicks: the real tenant), profileTab (with realCardLayout: the card has tabs Overview / Profile / Organization and the contact fields
+ * Managers list switch the card like any other, but ignore synthetic clicks: the real tenant), backWrongEvery (N: every Nth Back press lands on the GRANDPARENT instead of the parent), chatOpenEvery (N:
+ * every Nth open of a direct report lands on the CHAT view instead of the profile), profileTab (with realCardLayout: the card has tabs Overview / Profile / Organization and the contact fields
  * (Email, Mobile, Company, Manager) live ONLY on Profile; Overview and Organization carry none), backWorksEvery (N:
  * "Back to previous profile" is there but only returns to the parent on every Nth press, else it does nothing),
  * rowOpenVia ('row' | 'avatar' | 'enter' | 'dblclick': the ONLY interaction on a direct report's row that opens
@@ -192,10 +193,19 @@
   }
 
   var backPresses = 0;
+  var wrongPresses = 0;
+  var chatOpens = 0;
   function popProfile() {
     // "Back" is on screen but, as on the real tenant, usually does not return to the parent.
     if (options.backWorksEvery && (backPresses += 1) % options.backWorksEvery !== 0) return;
-    setTimeout(function () { chatMode = false; stack.pop(); tab = 'overview'; renderCard(); }, switchDelay);
+    var wrong = options.backWrongEvery && (wrongPresses += 1) % options.backWrongEvery === 0;
+    setTimeout(function () {
+      chatMode = false;
+      stack.pop();
+      if (wrong && stack.length > 1) stack.pop(); // the grandparent: a card that is not the one we expect
+      tab = 'overview';
+      renderCard();
+    }, switchDelay);
   }
 
   function closeCard() { chatMode = false; stack = []; host.textContent = ''; }
@@ -226,6 +236,10 @@
       var open = function (event) {
         tell('view-' + (event.isTrusted ? 'trusted' : 'synthetic'));
         pushProfile(person.email, false);
+        // A stray open: this one lands on the chat view, as some opens did on the real tenant.
+        if (options.chatOpenEvery && (chatOpens += 1) % options.chatOpenEvery === 0) {
+          setTimeout(function () { chatMode = true; renderCard(); }, switchDelay + 5);
+        }
       };
       button.setAttribute('style', 'position:absolute;right:0;top:0;width:28px;height:100%;opacity:0;border:0;padding:0;cursor:pointer');
       button.addEventListener('click', function (event) {

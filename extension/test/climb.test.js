@@ -889,3 +889,58 @@ test('back that rarely goes back, deeper levels: a manager in the middle is reop
     }
   });
 });
+
+/* --- the descent keeps knowing where it is --- */
+
+/** Every opened person is the right one with the right fields, and the tree is the fixture's. */
+function assertExactTree(graph, people, steps) {
+  const byEmail = (email) => Object.values(graph.people).find((p) => p.email === email);
+  for (const person of people) {
+    const node = byEmail(person.email);
+    assert.ok(node?.crawledAt, `${person.email} opened`);
+    assert.equal(node.phone, person.phone, `${person.email} phone`);
+    assert.equal(node.displayName, `${person.last}, ${person.first}`, `${person.email} name`);
+    assert.ok(!JSON.stringify(node).includes(ME_ADDRESS), `${person.email} carries the decoy`);
+    const manager = node.managerKey ? graph.people[node.managerKey] : undefined;
+    const wanted = people.find((q) => q.email === person.manager);
+    assert.equal(manager?.email, wanted?.email, `${person.email} manager (no wrong attribution)`);
+  }
+  assert.ok(!steps.some((s) => /ignored that data/.test(s)), `data was discarded: ${steps.filter((s) => /ignored that data/.test(s)).join(' | ')}`);
+}
+
+test('desync: Back lands on the grandparent now and then, some opens land on the chat, Back often does nothing: every person is still opened, exactly', { timeout: 120000 }, async () => {
+  const { crawlOrgDom } = await import('../core/crawlDom.js');
+  await withTeams({ realCardLayout: true, profileTab: true, backWorksEvery: 2, backWrongEvery: 2, chatOpenEvery: 5 }, async (page, _store, stats) => {
+    const graph = { people: {} };
+    const steps = [];
+    const summary = await crawlOrgDom({
+      page, config: CONFIG, graph, seedEmail: HELENA, ownEmails: [ME_ADDRESS], maxDepth: Infinity, maxPeople: 50, full: true,
+      focusCeilingMs: 800, onProgress: (e) => e.type === 'step' && steps.push(e.message),
+    });
+    assert.equal(summary.error, undefined);
+    assert.equal(summary.lostBranches, 0, steps.filter((s) => /lost|could not get back/.test(s)).join(' | '));
+    assert.equal(summary.skipped, 0, steps.filter((s) => /vanished|did not open/.test(s)).join(' | '));
+    assert.equal(summary.visited, PEOPLE.length);
+    assert.equal(stats['button-chat'] ?? 0, 0);
+    assertExactTree(graph, PEOPLE, steps);
+    // The desync really happened and was handled by going back to the right card.
+    assert.ok(steps.some((s) => /not on .*'s card|going back to|did not land|reopening .* without|back on /.test(s)), 'the recovery was exercised: ' + steps.filter((s) => /back|reopen/i.test(s)).slice(0, 5).join(' | '));
+  });
+});
+
+test('desync: the same for a wide start card (13 reports) with Back wrong half of the time', { timeout: 120000 }, async () => {
+  const { crawlOrgDom } = await import('../core/crawlDom.js');
+  await withTeams({ org: 'wide', realCardLayout: true, profileTab: true, backWorksEvery: 3, backWrongEvery: 2, chatOpenEvery: 6 }, async (page) => {
+    const graph = { people: {} };
+    const steps = [];
+    const summary = await crawlOrgDom({
+      page, config: CONFIG, graph, seedEmail: HELENA, ownEmails: [ME_ADDRESS], maxDepth: 1, maxPeople: 50, full: true,
+      focusCeilingMs: 800, onProgress: (e) => e.type === 'step' && steps.push(e.message),
+    });
+    assert.equal(summary.error, undefined);
+    assert.equal(summary.lostBranches, 0);
+    assert.equal(summary.skipped, 0, steps.filter((s) => /vanished|did not open|landed elsewhere/.test(s)).join(' | '));
+    assert.equal(summary.visited, WIDE_PEOPLE.length);
+    assertExactTree(graph, WIDE_PEOPLE, steps);
+  });
+});

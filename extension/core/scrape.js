@@ -782,6 +782,15 @@ export function isSameFocus(oneName, otherName) {
   return small.size === large.size || small.size >= 2;
 }
 
+/** Do the two names have at least one word in common? (False means clearly two different people.) */
+export function sharesName(oneName, otherName) {
+  const a = new Set(nameParts(oneName));
+  const b = new Set(nameParts(otherName));
+  if (a.size === 0 || b.size === 0) return true;
+  for (const part of a) if (b.has(part)) return true;
+  return false;
+}
+
 /**
  * Maps the label/value pairs to the graph's fields, preserving the rest.
  *

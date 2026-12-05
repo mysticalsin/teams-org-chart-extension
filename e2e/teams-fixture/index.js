@@ -27,7 +27,7 @@ export function fixtureHtml(options = {}) {
 
 /**
  * @param {import('playwright').BrowserContext} context
- * @param {{ trustedCardOnly?: boolean, managersTrustedOnly?: boolean, hideEmailFor?: string[], nearestManagerOnly?: boolean, profileTab?: boolean, backWorksEvery?: number, nameOverrides?: object, managerListShortNames?: boolean, flickerFor?: string, flickerMs?: number, realCardLayout?: boolean, delayMs?: number, loadMs?: number, switchMs?: number, tabMs?: number, org?: 'large'|'wide', virtualReports?: { visible: number }, lang?: 'fr' }} options
+ * @param {{ trustedCardOnly?: boolean, managersTrustedOnly?: boolean, hideEmailFor?: string[], nearestManagerOnly?: boolean, profileTab?: boolean, backWorksEvery?: number, backWrongEvery?: number, chatOpenEvery?: number, nameOverrides?: object, managerListShortNames?: boolean, flickerFor?: string, flickerMs?: number, realCardLayout?: boolean, delayMs?: number, loadMs?: number, switchMs?: number, tabMs?: number, org?: 'large'|'wide', virtualReports?: { visible: number }, lang?: 'fr' }} options
  * @returns {Promise<{ stats: Record<string, number> }>} click telemetry reported by the page
  */
 export async function installFakeTeams(context, options = {}) {
