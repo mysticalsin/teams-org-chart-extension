@@ -20,6 +20,7 @@ import {
   chooseEmail,
   explainEmails,
   isSamePerson,
+  isSameFocus,
   classifyLines,
   mapFields,
 } from './scrape.js';
@@ -910,10 +911,24 @@ async function openStartingCard(page, config, { email, step, memory, shouldStop,
 }
 
 /** Is the Organization tab showing `name` in focus? (Module-level twin of crawlOrgDom's focusIs.) */
-async function focusNameIs(page, L, name) {
+async function focusNameIs(page, L, name, { tolerant = false } = {}) {
   if (!(await ensureOrgTab(page, L))) return false;
   const now = await page.evaluate(readOrgPanel, L.panel).catch(() => undefined);
-  return Boolean(now?.focus?.name) && isSamePerson(now.focus.name, name);
+  if (!now?.focus?.name) return false;
+  return (tolerant ? isSameFocus : isSamePerson)(now.focus.name, name);
+}
+
+/**
+ * Polls until the card shows `name` (tolerant match), re-opening the Organization tab before
+ * each read. A card that has just switched can still be settling, or flash the previous person.
+ */
+async function settleOnName(page, L, name, waitMs, shouldStop = () => false) {
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    if (await focusNameIs(page, L, name, { tolerant: true })) return true;
+    if (shouldStop() || Date.now() >= deadline) return false;
+    await page.waitForTimeout(300);
+  }
 }
 
 /**
@@ -934,6 +949,7 @@ async function focusNameIs(page, L, name) {
  * @param {object} [options.graph]        every manager seen is recorded here, as in the crawl
  * @param {number} [options.switchTimeoutMs]  how long a click gets to switch the card (12 s)
  * @param {number[]} [options.startupBackoffMs]  waits before each startup retry (2 s, 4 s, 6 s)
+ * @param {number} [options.settleWaitMs]  how long the climbed card gets to settle on the target (10 s)
  * @param {number} [options.focusWaitMs]  how long to wait for the person in focus per startup attempt (8 s)
  * @returns {Promise<{email?:string,emailReason?:string,name:string,chain:string[],note?:string}|{error:string}|{stopped:true}>}
  *   The e-mail is optional: the crawl starts on the open card (startOnCurrentCard), not by deep link.
@@ -943,7 +959,7 @@ export async function climbFrom(
   config,
   {
     seedEmail, levels = 'top', graph, onProgress = () => {}, shouldStop = () => false, switchTimeoutMs = 12_000,
-    startupBackoffMs, focusWaitMs,
+    startupBackoffMs, focusWaitMs, settleWaitMs = 10_000,
   } = {},
 ) {
   const step = (message) => onProgress({ type: 'step', message });
@@ -999,7 +1015,7 @@ export async function climbFrom(
       const before = await page.evaluate(FOCUS_IN_PAGE, L.focus).catch(() => null);
       await button.click({ timeout: 8000 }).catch(() => {});
       await waitForFocusChange(page, before, switchTimeoutMs, L);
-      landed = await focusNameIs(page, L, target.name);
+      landed = await focusNameIs(page, L, target.name, { tolerant: true });
       if (!landed && attempt === 0) step(`   the card did not switch to ${target.name}`);
     }
     return landed;
@@ -1013,7 +1029,8 @@ export async function climbFrom(
       await page.waitForTimeout(1000);
       await ensureOrgTab(page, L);
       const again = await page.evaluate(readOrgPanel, L.panel).catch(() => undefined);
-      if (again?.focus) reading = again;
+      // Only if it is still the same card: a flicker must not swap in another person's panel.
+      if (again?.focus && isSameFocus(again.focus.name, reading.focus.name)) reading = again;
     }
     return reading;
   };
@@ -1050,6 +1067,30 @@ export async function climbFrom(
     return { email: seedEmail, name: seedReading.focus.name, chain, hops };
   }
 
+  // From here the person is the one the CARD calls itself: the managers list may spell the name
+  // differently (one surname fewer, other order), and everything below must match the card.
+  const listName = target.name;
+  const cardName = reading.focus?.name ?? listName;
+
+  /**
+   * The climbed card shows `cardName`: polled (it may still be settling, or flash the previous
+   * person), and if it stays wrong the LAST hop is re-run once (re-read the panel the card shows
+   * now, click the managers entry that matches the person) before giving up. Never a deep link.
+   */
+  const confirmLanded = async () => {
+    if (await settleOnName(page, L, cardName, settleWaitMs, shouldStop)) return true;
+    step(`   the card on screen is not ${cardName}'s; repeating the last hop once`);
+    await ensureOrgTab(page, L);
+    const now = await page.evaluate(readOrgPanel, L.panel).catch(() => undefined);
+    const entry = (now?.managers ?? []).find((m) => isSameFocus(m.name, listName));
+    if (!entry || !(await hopTo(entry))) return false;
+    return settleOnName(page, L, cardName, settleWaitMs, shouldStop);
+  };
+  if (!(await confirmLanded())) {
+    if (shouldStop()) return { stopped: true };
+    return fail("confirm the climbed person's card", `the card never settled on ${cardName}, even after repeating the last hop`);
+  }
+
   // The e-mail comes from the card itself. It is NOT needed to descend (the crawl starts
   // on the open card); it only lets a lost "back" be recovered by deep link. A card that
   // still shows somebody else, or an address that does not look like the person's, is
@@ -1059,23 +1100,30 @@ export async function climbFrom(
   for (let attempt = 0; attempt < 2 && !email; attempt++) {
     if (shouldStop()) return { stopped: true };
     if (attempt === 1) await escalateClicks(page, step);
-    const details = await collectDetails(page, step, false, target.name, L).catch(() => undefined);
-    if (details && details.name && !isSamePerson(target.name, details.name)) {
+    const details = await collectDetails(page, step, false, cardName, L).catch(() => undefined);
+    if (details && details.name && !isSameFocus(cardName, details.name)) {
       emailReason = 'the card shows somebody else';
       continue;
     }
-    email = details ? chooseEmail(target.name, details, { own: [seedEmail] }).email : undefined;
+    email = details ? chooseEmail(cardName, details, { own: [seedEmail] }).email : undefined;
     if (!email) {
-      const why = explainEmails(target.name, details ?? {}, { own: [seedEmail] });
+      const why = explainEmails(cardName, details ?? {}, { own: [seedEmail] });
       emailReason = why.reason ?? 'none visible';
       if (attempt === 1) step(`   ${why.line}`);
     }
   }
   if (!email) {
-    step(`   could not confirm ${target.name}'s e-mail (${emailReason}); the crawl starts on the open card without it`);
+    step(`   could not confirm ${cardName}'s e-mail (${emailReason}); the crawl starts on the open card without it`);
   }
 
-  return { email, emailReason: email ? undefined : emailReason, name: target.name, chain, hops };
+  // Reading the tabs can leave the card on another tab, or drifting: settle again, so the crawl
+  // that follows starts on the right card with the Organization tab up.
+  if (!(await confirmLanded())) {
+    if (shouldStop()) return { stopped: true };
+    return fail("confirm the climbed person's card", `after reading the card, it no longer shows ${cardName}`);
+  }
+
+  return { email, emailReason: email ? undefined : emailReason, name: cardName, chain, hops };
 }
 
 /**
@@ -1094,6 +1142,7 @@ export async function crawlOrgDom({
   ownEmails,
   startOnCurrentCard,
   startupBackoffMs = STARTUP_BACKOFF_MS,
+  startSettleMs = 10_000,
   maxDepth = 1,
   maxPeople = 50,
   full = false,
@@ -1197,7 +1246,7 @@ export async function crawlOrgDom({
     // Started from a climb: the card already shows the root. No deep link, no chat check,
     // no card opening; confirm who is on it, make sure the Organization tab is up.
     step(`starting on the open card of ${startOnCurrentCard.name}`);
-    if (!(await focusNameIs(page, L, startOnCurrentCard.name))) {
+    if (!(await settleOnName(page, L, startOnCurrentCard.name, startSettleMs, shouldStop))) {
       return {
         error: `the card on screen is not ${startOnCurrentCard.name}'s, so the crawl did not start (it never falls back to the typed e-mail, that would restart from the wrong person).`,
       };

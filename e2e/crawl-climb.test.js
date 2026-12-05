@@ -58,6 +58,8 @@ test('trusted mode: a leaf seed + "the top of the organization" + no limit maps 
 
   const graph = await readOrg(app);
   assertWholeOrg(graph); // same assertions as the full DOM run, including graph.seed = the top
+  const opened = Object.values(graph.people).filter((p) => p.crawledAt);
+  assert.equal(opened.length, PEOPLE.length, 'Opened > 0: the climbed person and everybody below were opened (crawledAt)');
   assert.equal(graph.seed, SEED);
   assertCsv(await exportCsv(app), graph);
 });
@@ -117,6 +119,62 @@ test('trusted mode, real card layout: Overview-only labelled fields, a decoy add
   const graph = await readOrg(app);
   assert.equal(Object.keys(graph.people).length, PEOPLE.length);
   assertFieldCoverage(graph);
+});
+
+test('trusted mode: accents + two surnames, a shorter spelling in the Managers list, a card settling late: the descent still runs', { timeout: 420_000 }, async () => {
+  copy = trustedCopy();
+  const nameOverrides = {
+    [SEED]: { first: 'Helenê', last: 'Gonçalves Braga' },
+    'rafael.nunes@contoso.com': { first: 'Cahê', last: 'Nunes-Lima de Souza' },
+  };
+  h = await launch({
+    extensionDir: copy,
+    grantDebugger: true,
+    teams: {
+      trustedCardOnly: true, managersTrustedOnly: true, nearestManagerOnly: true, realCardLayout: true,
+      managerListShortNames: true, nameOverrides, flickerFor: SEED, flickerMs: 1200,
+    },
+  });
+  const { app } = await openTabs(h);
+  await createCompany(app, 'Climb Accents');
+  await startCrawl(app, LEAF, { startFrom: 'top', depth: 'unlimited' });
+
+  const final = await waitFinal(app, 400_000);
+  assert.equal(final.type, 'done', JSON.stringify(final));
+  assert.ok(final.visited > 0, 'Opened > 0');
+  const log = await logOf(app);
+  assert.doesNotMatch(log, /climb failed|did not start/);
+  assert.match(log, /starting point: Gonçalves Braga, Helenê \(found via the manager chain\)/);
+
+  const graph = await readOrg(app);
+  const people = Object.values(graph.people);
+  const top = people.find((p) => p.displayName === 'Gonçalves Braga, Helenê');
+  assert.ok(top?.crawledAt, 'the climbed person was opened');
+  assert.equal(top.email, SEED);
+  assert.equal(top.phone, PEOPLE[0].phone);
+  const withEmail = people.filter((p) => p.crawledAt && p.email);
+  assert.ok(withEmail.length >= PEOPLE.length - 1, `opened people carry their e-mail (${withEmail.length})`);
+  for (const node of people.filter((p) => p.crawledAt)) {
+    assert.ok(!JSON.stringify(node).includes('me.crawler@contoso.com'), `${node.displayName} carries the decoy`);
+  }
+});
+
+test('trusted mode: the card flashes the WRONG person after the last hop and settles; the descent runs', { timeout: 420_000 }, async () => {
+  copy = trustedCopy();
+  h = await launch({
+    extensionDir: copy,
+    grantDebugger: true,
+    teams: { trustedCardOnly: true, managersTrustedOnly: true, realCardLayout: true, flickerFor: SEED, flickerMs: 2500 },
+  });
+  const { app } = await openTabs(h);
+  await createCompany(app, 'Climb Flicker');
+  await startCrawl(app, LEAF, { startFrom: 'top', depth: 'unlimited' });
+
+  const final = await waitFinal(app, 400_000);
+  assert.equal(final.type, 'done', JSON.stringify(final));
+  assert.equal(final.visited, PEOPLE.length, 'Opened: everybody');
+  assert.doesNotMatch(await logOf(app), /did not start|climb failed/);
+  assertFieldCoverage(await readOrg(app));
 });
 
 test('DOM mode with managers ignoring synthetic clicks: the climb fails clearly, nothing is crawled', { timeout: 300_000 }, async () => {

@@ -558,7 +558,9 @@ test('a heartbeat tick keeps the lock fresh while the crawl is still opening Tea
   const env = setup({ clock: () => t, waitForLogin: () => new Promise((r) => (loginDone = () => r(true))) });
   await withCompany(env);
   await startCrawl(env);
-  await flushMicrotasks();
+  // The crawl is waiting for the login: setLockTab (a read-modify-write of the same lock) is done, so
+  // the tick below cannot be overwritten by it. A fixed number of microtask flushes was not enough under load.
+  await until(() => typeof loginDone === 'function');
   t += LOCK_STALE_MS - 1000;
   await env.tick();
   t += LOCK_STALE_MS - 1000; // 58 s after the start: stale without the refresh above

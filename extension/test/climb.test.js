@@ -143,7 +143,7 @@ async function withTeams(options, run) {
   const w = dom.window;
   w.Element.prototype.getBoundingClientRect = () => ({ left: 10, top: 20, width: 100, height: 20 });
   w.Element.prototype.scrollIntoView = () => {};
-  w.__FIXTURE = { people: PEOPLE, peers: PEERS, me: ME, options: { delayMs: 0, ...options } };
+  w.__FIXTURE = structuredClone({ people: PEOPLE, peers: PEERS, me: ME, options: { delayMs: 0, ...options } });
   w.eval(PAGE_JS);
   // Let the fixture finish booting (its app bar and its first chat render are timers): a
   // goto issued before that is raced by that first render, which redraws the chat and can wipe
@@ -461,5 +461,91 @@ test('startup: a card wiped by a late redraw of the chat is retried (deep link +
     assert.equal(result.error, undefined, JSON.stringify(result));
     assert.equal(result.email, 'diego.pacheco@contoso.com');
     if (wiped) assert.ok(steps.some((s) => /climbing: retry 1 of 3/.test(s)), `wiped but no retry: ${steps.join(' | ')}`);
+  });
+});
+
+
+/* --- the descent starts on the climbed card, whatever the name looks like --- */
+
+const HELENA = 'helena.braga@contoso.com';
+const ME_ADDRESS = 'me.crawler@contoso.com';
+
+/** Climbs to the top and runs the unchanged descent (one level) on the card the climb left. */
+async function climbThenCrawl(page, climbExtra = {}, crawlExtra = {}) {
+  const { crawlOrgDom } = await import('../core/crawlDom.js');
+  const graph = { people: {} };
+  const steps = [];
+  const climbed = await climbFrom(page, CONFIG, {
+    seedEmail: LEAF, levels: 'top', graph, switchTimeoutMs: 4000, startupBackoffMs: [20, 20, 20], focusWaitMs: 1500,
+    onProgress: (e) => steps.push(e.message), ...climbExtra,
+  });
+  assert.equal(climbed.error, undefined, JSON.stringify(climbed));
+  const summary = await crawlOrgDom({
+    page, config: CONFIG, graph, startOnCurrentCard: { name: climbed.name }, seedEmail: climbed.email, ownEmails: [ME_ADDRESS],
+    maxDepth: 1, maxPeople: 50, full: true, onProgress: (e) => e.type === 'step' && steps.push(e.message), ...crawlExtra,
+  });
+  return { climbed, summary, graph, steps };
+}
+
+/** The starting person and each direct report were OPENED: crawledAt set, labelled fields read. */
+function assertOpened(graph, startName, reportNames) {
+  const find = (n) => Object.values(graph.people).find((p) => p.displayName === n);
+  for (const name of [startName, ...reportNames]) {
+    const node = find(name);
+    assert.ok(node?.crawledAt, `${name} was opened (crawledAt)`);
+    const fixture = PEOPLE.find((q) => `${q.last}, ${q.first}` === name) ?? {};
+    if (fixture.email) assert.equal(node.email, fixture.email, `${name} email`);
+    if (fixture.phone) assert.equal(node.phone, fixture.phone, `${name} phone`);
+    assert.ok(!JSON.stringify(node).includes(ME_ADDRESS), `${name} carries the decoy`);
+  }
+}
+
+test('accents, two surnames, a list that spells the name shorter than the card: the descent still runs and opens everybody', { timeout: 60000 }, async () => {
+  const nameOverrides = {
+    [HELENA]: { first: 'Helenê', last: 'Gonçalves Braga' },
+    'rafael.nunes@contoso.com': { first: 'Cahê', last: 'Nunes-Lima de Souza' },
+  };
+  await withTeams({ realCardLayout: true, managerListShortNames: true, nameOverrides }, async (page) => {
+    const { climbed, summary, graph } = await climbThenCrawl(page);
+    assert.equal(climbed.name, 'Gonçalves Braga, Helenê', 'the name the CARD uses, not the list\'s shorter spelling');
+    assert.equal(climbed.email, HELENA);
+    assert.equal(summary.error, undefined);
+    assert.ok(summary.visited >= 3, `visited ${summary.visited}`);
+    assertOpened(graph, 'Gonçalves Braga, Helenê', ['Nunes-Lima de Souza, Cahê', 'Duarte, Camila']);
+  });
+});
+
+test('a card that shows the WRONG person for a moment after the last hop settles within the window: the descent runs', { timeout: 60000 }, async () => {
+  await withTeams({ realCardLayout: true, flickerFor: HELENA, flickerMs: 1200 }, async (page) => {
+    const { climbed, summary, graph } = await climbThenCrawl(page, { settleWaitMs: 8000 });
+    assert.equal(climbed.name, 'Braga, Helena');
+    assert.equal(summary.error, undefined);
+    assertOpened(graph, 'Braga, Helena', ['Nunes, Rafael', 'Duarte, Camila']);
+  });
+});
+
+test('a card that stays wrong past the window: the LAST hop is repeated once, then the climb succeeds', { timeout: 60000 }, async () => {
+  await withTeams({ realCardLayout: true, flickerFor: HELENA, flickerMs: 2000 }, async (page) => {
+    const { climbed, summary, graph, steps } = await climbThenCrawl(page, { settleWaitMs: 500 });
+    assert.ok(steps.some((s) => /repeating the last hop once/.test(s)), steps.filter((s) => /card|hop/.test(s)).join(' | '));
+    assert.equal(climbed.name, 'Braga, Helena');
+    assert.equal(summary.error, undefined);
+    assertOpened(graph, 'Braga, Helena', ['Nunes, Rafael', 'Duarte, Camila']);
+  });
+});
+
+test('startOnCurrentCard waits for a card that is still settling (and says nothing is wrong)', { timeout: 60000 }, async () => {
+  const { crawlOrgDom } = await import('../core/crawlDom.js');
+  await withTeams({ realCardLayout: true, flickerFor: HELENA, flickerMs: 1000 }, async (page) => {
+    const graph = { people: {} };
+    await climbFrom(page, CONFIG, { seedEmail: LEAF, levels: 'top', graph, switchTimeoutMs: 4000, startupBackoffMs: [20, 20, 20], focusWaitMs: 1500, settleWaitMs: 10 })
+      .catch(() => undefined);
+    // Whatever the climb returned, the crawl itself polls: start it while the card may still flicker.
+    const summary = await crawlOrgDom({
+      page, config: CONFIG, graph, startOnCurrentCard: { name: 'Braga, Helena' }, seedEmail: HELENA, ownEmails: [ME_ADDRESS],
+      maxDepth: 1, maxPeople: 50, full: true,
+    });
+    assert.equal(summary.error, undefined);
+    assertOpened(graph, 'Braga, Helena', ['Nunes, Rafael']);
   });
 });

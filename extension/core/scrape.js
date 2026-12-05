@@ -483,12 +483,15 @@ const stripAccents = (t) =>
     .replace(/[đøłßæœðþ]/g, (c) => FOLD[c]);
 
 /** Parts of the name worth comparing: no punctuation, initials or "(Externo)". */
+// Particles of compound surnames: "Maria dos Santos" and "Maria Santos" are one person, and
+// one side of the screen often drops them.
+const PARTICLES = new Set(['dos', 'das', 'del', 'van', 'von', 'der', 'den', 'los', 'las', 'the']);
 const nameParts = (name) => {
   const words = stripAccents(name)
     .replace(/\([^)]*\)/g, ' ')
     .split(/[^a-z]+/)
     .filter(Boolean);
-  const long = words.filter((p) => p.length > 2);
+  const long = words.filter((p) => p.length > 2 && !PARTICLES.has(p));
   // A name made only of short words ("Li Wu") has nothing left otherwise, and
   // would never match any address.
   return long.length ? long : words.filter((p) => p.length > 1);
@@ -604,6 +607,24 @@ export function isSamePerson(oneName, otherName) {
   if (a.size !== b.size) return false;
   for (const part of a) if (!b.has(part)) return false;
   return true;
+}
+
+/**
+ * "Is the card on screen this person's?", for checking where WE just clicked.
+ *
+ * Looser than isSamePerson on purpose. The managers list and the card's own header do not always
+ * spell a name alike: one shows two surnames where the other shows one, particles come and go,
+ * the order flips. Here the click is already known to have switched the card, so the question is
+ * only "is this who we aimed at": the same words, or the shorter name entirely inside the longer
+ * with at least two words in common. Never used to attribute data to a person (isSamePerson is).
+ */
+export function isSameFocus(oneName, otherName) {
+  const a = new Set(nameParts(oneName));
+  const b = new Set(nameParts(otherName));
+  if (a.size === 0 || b.size === 0) return true;
+  const [small, large] = a.size <= b.size ? [a, b] : [b, a];
+  for (const part of small) if (!large.has(part)) return false;
+  return small.size === large.size || small.size >= 2;
 }
 
 /**

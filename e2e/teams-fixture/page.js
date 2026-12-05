@@ -14,7 +14,10 @@
  *
  * State lives in JS, keyed by e-mail. window.__FIXTURE = { people, peers, me, options } is set by index.js.
  * Options: trustedCardOnly (the avatar ignores synthetic clicks), managersTrustedOnly (the entries of the
- * Managers list switch the card like any other, but ignore synthetic clicks: the real tenant), nearestManagerOnly (only the LAST entry of the Managers list, the direct manager, switches the card;
+ * Managers list switch the card like any other, but ignore synthetic clicks: the real tenant), nameOverrides ({ email: { first, last } } renames people, e.g. accents and two surnames),
+ * managerListShortNames (the Managers list shows only the FIRST surname, the card shows them all),
+ * flickerFor / flickerMs (ONCE: switching to that e-mail through the Managers list lands on it, then 400 ms later the card
+ * shows the PREVIOUS person for flickerMs before settling again), nearestManagerOnly (only the LAST entry of the Managers list, the direct manager, switches the card;
  * the others ignore any click, trusted or not), hideEmailFor
  * (list of e-mails whose card shows NO e-mail row, as a real card may), realCardLayout (the real
  * tenant's card: ONE field tab, Overview, with labelled Email / Mobile / Company / Manager rows and a
@@ -54,7 +57,11 @@
   var T = WORDS[options.lang] || WORDS.en;
 
   var byEmail = {};
-  F.people.concat(F.peers).forEach(function (person) { byEmail[person.email] = person; });
+  F.people.concat(F.peers).forEach(function (person) {
+    var rename = (options.nameOverrides || {})[person.email];
+    if (rename) { person.first = rename.first; person.last = rename.last; }
+    byEmail[person.email] = person;
+  });
 
   var shown = function (p) { return p.last + ', ' + p.first; };
   var full = function (p) { return p.first + ' ' + p.last; };
@@ -123,6 +130,8 @@
   // ---- state: the profile stack of the card --------------------------------
   var stack = [];
   var tab = 'overview';
+  var flicker = null;
+  var flickered = false;
 
   function emailFromHash() {
     var m = /[?&]users=([^&]+)/.exec(location.hash);
@@ -154,8 +163,19 @@
     renderCard();
   }
 
-  function pushProfile(email) {
-    setTimeout(function () { stack.push(email); tab = 'overview'; renderCard(); }, switchDelay);
+  function pushProfile(email, viaManagers) {
+    setTimeout(function () {
+      var previous = stack[stack.length - 1];
+      stack.push(email);
+      tab = 'overview';
+      renderCard();
+      if (viaManagers && options.flickerFor === email && !flickered) {
+        flickered = true;
+        // Lands, then briefly shows the person we came from (a card that is still settling).
+        setTimeout(function () { flicker = previous; renderCard(); }, 400);
+        setTimeout(function () { flicker = null; renderCard(); }, 400 + (options.flickerMs || 800));
+      }
+    }, switchDelay);
   }
 
   function popProfile() {
@@ -174,7 +194,8 @@
   }
 
   function personItem(person, kind, nearest) {
-    var button = el('button', { 'aria-label': T.view + shown(person), type: 'button' });
+    var listed = kind === 'manager' && options.managerListShortNames ? person.last.split(' ')[0] + ', ' + person.first : shown(person);
+    var button = el('button', { 'aria-label': T.view + listed, type: 'button' });
     button.addEventListener('click', function (event) {
       // Entries of the Managers list are clickable like the direct reports (they switch the card to
       // that person); on the real tenant a synthetic click is ignored there, hence the option.
@@ -182,10 +203,10 @@
       tell(prefix + (event.isTrusted ? '-trusted' : '-synthetic'));
       if (kind === 'manager' && options.managersTrustedOnly && !event.isTrusted) return;
       if (kind === 'manager' && options.nearestManagerOnly && !nearest) { tell('manager-ignored'); return; }
-      pushProfile(person.email);
+      pushProfile(person.email, kind === 'manager');
     });
     return el('li', { 'data-email': person.email }, [
-      el('span', { class: 'avatar', role: 'img', 'aria-label': shown(person), text: initials(person) }),
+      el('span', { class: 'avatar', role: 'img', 'aria-label': listed, text: initials(person) }),
       el('span', { text: person.title }),
       el('span', { text: T.present }), // presence noise the reader must ignore
       button,
@@ -258,7 +279,7 @@
   function renderCard() {
     host.textContent = '';
     if (!stack.length) return;
-    var email = stack[stack.length - 1];
+    var email = flicker || stack[stack.length - 1];
     var person = byEmail[email];
 
     var dialog = el('dialog', { open: '', 'data-tid': 'profile-card' });

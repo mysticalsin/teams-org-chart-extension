@@ -4,7 +4,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { pickEmail, isSamePerson, explainEmails, chooseEmail } from '../core/scrape.js';
+import { pickEmail, isSamePerson, isSameFocus, explainEmails, chooseEmail } from '../core/scrape.js';
 
 const picks = (name, local) => pickEmail(name, [`${local}@contoso.com`]) !== undefined;
 
@@ -99,4 +99,29 @@ test('when the card itself was not identified (document scope) a label alone is 
     'two labelled, neither resembling the name: ambiguous',
   );
   assert.equal(chooseEmail('Nunes, Rafael', wide(['a@contoso.com', 'rafael.nunes@contoso.com'], [])).email, 'rafael.nunes@contoso.com');
+});
+
+/* --- is the card on screen who we aimed at? (tolerant) vs who owns the data (strict) --- */
+
+test('isSameFocus: accents, order, hyphens, particles and one surname fewer all still match', { timeout: 10000 }, () => {
+  assert.equal(isSameFocus('Cahê Nunes', 'NUNES Cahe'), true, 'accent + order + case');
+  assert.equal(isSameFocus('GONÇALVES BRAGA Helenê', 'Helene Goncalves Braga'), true);
+  assert.equal(isSameFocus('Gonçalves, Helenê', 'Gonçalves Braga, Helenê'), true, 'the list drops the second surname');
+  assert.equal(isSameFocus('Pacheco-Lima, Cahê', 'Cahê Pacheco Lima'), true, 'hyphenated surname');
+  assert.equal(isSameFocus('Maria dos Santos', 'Maria Santos'), true, 'particle on one side only');
+  assert.equal(isSameFocus('Jan van der Berg', 'Jan Berg'), true);
+  assert.equal(isSameFocus('Ana de Souza', 'Ana Souza'), true, 'two-letter particle');
+  assert.equal(isSameFocus('  Maria   SANTOS ', 'maria santos'), true, 'whitespace and case');
+});
+
+test('isSameFocus still tells different people apart', { timeout: 10000 }, () => {
+  assert.equal(isSameFocus('Nunes, Rafael', 'Braga, Helena'), false);
+  assert.equal(isSameFocus('Silva, Joao', 'Silva, Maria'), false);
+  assert.equal(isSameFocus('Rafael', 'Rafael Nunes'), false, 'one shared word is not enough');
+});
+
+test('isSamePerson (data attribution) stays strict, but now ignores particles and two-letter words alike', { timeout: 10000 }, () => {
+  assert.equal(isSamePerson('Costa, Pablo', 'Costa, Antonio Pablo'), false, 'a middle name on one side is NOT the same person');
+  assert.equal(isSamePerson('Maria dos Santos', 'Maria Santos'), true);
+  assert.equal(isSamePerson('Gonçalves, Helenê', 'Gonçalves Braga, Helenê'), false);
 });
