@@ -74,7 +74,19 @@ export function makeChrome({ tabs = [], grantDebugger = true } = {}) {
         return Promise.resolve(grantDebugger);
       },
     },
-    runtime: { getURL: (path) => `chrome-extension://fake/${path}` },
+    ports: [],
+    runtime: {
+      getURL: (path) => `chrome-extension://fake/${path}`,
+      connect(info) {
+        const port = { name: info?.name, messages: [], disconnected: false };
+        port.postMessage = (m) => port.messages.push(m);
+        port.disconnect = () => {
+          port.disconnected = true;
+        };
+        chrome.ports.push(port);
+        return port;
+      },
+    },
   };
   return chrome;
 }

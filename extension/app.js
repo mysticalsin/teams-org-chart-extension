@@ -1033,6 +1033,9 @@
           say('&nbsp;&nbsp;&nbsp;skipped: ' + esc(data.reason), 'bad');
         } else if (data.type === 'log') {
           say(esc(data.message));
+        } else if (data.type === 'warning') {
+          // Something the person must see (a failed save) while the crawl carries on.
+          say(esc(data.message), 'bad');
         } else if (data.type === 'error') {
           setState('Stopped with an error', 'bad');
           now(esc(data.message));

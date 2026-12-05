@@ -12,8 +12,20 @@ const CONFIG = JSON.parse(readFileSync(new URL('../config/selectors.json', impor
  * visit, saves nobody, and returns a small summary. The fake page records what
  * the router told its driver.
  */
-function setup({ tabs = [], grantDebugger = true, crawl, loggedIn = true, clock } = {}) {
-  const chrome = makeChrome({ tabs, grantDebugger });
+function setup({ tabs = [], grantDebugger = true, crawl, loggedIn = true, clock, chrome: shared, waitForLogin, ownerPrefix = 'owner' } = {}) {
+  const chrome = shared ?? makeChrome({ tabs, grantDebugger });
+  // Fake interval: the test fires the heartbeat by hand instead of waiting 5 s.
+  const timers = { active: new Set(), started: 0 };
+  const setIntervalFn = (fn) => {
+    const timer = { fn };
+    timers.active.add(timer);
+    timers.started += 1;
+    return timer;
+  };
+  const clearIntervalFn = (timer) => timers.active.delete(timer);
+  const tick = async () => {
+    for (const t of [...timers.active]) await t.fn();
+  };
   const store = createStore({ area: chrome.storage.local });
   const driver = {
     trusted: undefined,
@@ -36,10 +48,12 @@ function setup({ tabs = [], grantDebugger = true, crawl, loggedIn = true, clock 
       return page;
     },
     findTeamsTab: async (api) => (await api.tabs.query({})).find((t) => /teams\./.test(t.url ?? '')),
-    waitForLogin: async () => {
-      seen.logins += 1;
-      return loggedIn;
-    },
+    waitForLogin:
+      waitForLogin ??
+      (async () => {
+        seen.logins += 1;
+        return loggedIn;
+      }),
     crawlOrgDom:
       crawl ??
       (async (args) => {
@@ -47,10 +61,12 @@ function setup({ tabs = [], grantDebugger = true, crawl, loggedIn = true, clock 
         args.onProgress({ type: 'visit', visited: 1, maxPeople: args.maxPeople, depth: 0, label: args.seedEmail });
         return { total: 1, visited: 1, remaining: 0 };
       }),
-    newId: () => `owner-${(n += 1)}`,
+    newId: () => `${ownerPrefix}-${(n += 1)}`,
     now: clock ?? (() => Date.now()),
+    setIntervalFn,
+    clearIntervalFn,
   });
-  return { router, chrome, store, driver, pages, seen };
+  return { router, chrome, store, driver, pages, seen, timers, tick };
 }
 
 const get = (router, path) => router.handle({ method: 'GET', path });
@@ -500,4 +516,171 @@ test('preflightPermission asks for the optional debugger permission once per cal
   assert.equal(await env.router.preflightPermission(), false);
   env.chrome.permissions.request = () => { throw new Error('sync throw'); };
   assert.equal(await env.router.preflightPermission(), false);
+});
+
+/* --- review fixes: lock, stop, port, store errors --- */
+
+const flushMicrotasks = () => new Promise((r) => setTimeout(r, 15));
+
+test('the lock heartbeat starts as soon as the lock is taken, not after login, and stops in the same finally', { timeout: 10000 }, async () => {
+  let loginDone;
+  const env = setup({ waitForLogin: () => new Promise((r) => (loginDone = () => r(true))) });
+  await withCompany(env);
+  await startCrawl(env);
+  await flushMicrotasks();
+  assert.equal(env.timers.started, 1, 'heartbeat running while still waiting for the login');
+  assert.equal(env.timers.active.size, 1);
+  loginDone();
+  await env.router.settled();
+  assert.equal(env.timers.active.size, 0, 'stopped when the crawl ended');
+});
+
+test('the heartbeat is stopped when the crawl fails before the login too', { timeout: 10000 }, async () => {
+  const env = setup({ waitForLogin: async () => { throw new Error('tab gone'); } });
+  await withCompany(env);
+  await startCrawl(env);
+  await env.router.settled();
+  assert.equal(env.timers.started, 1);
+  assert.equal(env.timers.active.size, 0);
+});
+
+test('a heartbeat tick keeps the lock fresh while the crawl is still opening Teams', { timeout: 10000 }, async () => {
+  let t = 1_000_000;
+  let loginDone;
+  const env = setup({ clock: () => t, waitForLogin: () => new Promise((r) => (loginDone = () => r(true))) });
+  await withCompany(env);
+  await startCrawl(env);
+  await flushMicrotasks();
+  t += LOCK_STALE_MS - 1000;
+  await env.tick();
+  t += LOCK_STALE_MS - 1000; // 58 s after the start: stale without the refresh above
+  const second = setup({ clock: () => t, chrome: env.chrome, ownerPrefix: 'view2' });
+  const res = await startCrawl(second);
+  assert.equal(res.status, 409, 'the second view cannot steal the lock');
+  loginDone();
+  await env.router.settled();
+});
+
+test('acquireLock re-reads after writing and treats a lost race as locked-by-other (409)', { timeout: 10000 }, async () => {
+  const env = setup();
+  await withCompany(env);
+  const session = env.chrome.storage.session;
+  const realSet = session.set.bind(session);
+  session.set = async (items) => {
+    await realSet(items);
+    // A second view wrote between our get and our set, and landed after us.
+    await realSet({ [LOCK_KEY]: { ownerId: 'rival', tabId: null, startedAt: Date.now(), heartbeatAt: Date.now() } });
+  };
+  const res = await startCrawl(env);
+  assert.deepEqual([res.status, json(res)], [409, { error: 'a crawl is already in progress' }]);
+  assert.equal(env.router.state.running, false);
+  assert.equal(env.seen.crawls.length, 0);
+  assert.equal((await env.router.readLock()).ownerId, 'rival');
+});
+
+test('Stop from a view that does not own the lock leaves a stop-request that the owner heartbeat honours', { timeout: 10000 }, async () => {
+  let t = 1_000_000;
+  const shared = makeChrome();
+  let stopSeen = false;
+  const owner = setup({
+    chrome: shared,
+    clock: () => t,
+    ownerPrefix: 'A',
+    crawl: async (args) => {
+      for (let i = 0; i < 400 && !args.shouldStop(); i += 1) await new Promise((r) => setTimeout(r, 5));
+      stopSeen = true;
+      return { total: 1 };
+    },
+  });
+  const other = setup({ chrome: shared, clock: () => t, ownerPrefix: 'B' });
+  await withCompany(owner);
+  await startCrawl(owner);
+  await flushMicrotasks();
+
+  t += 10;
+  const res = await post(other.router, '/api/stop', {});
+  assert.deepEqual([res.status, json(res)], [200, { ok: true }], 'same response shape as before');
+  const request = (await shared.storage.session.get('stop-request'))['stop-request'];
+  assert.deepEqual(request, { ownerId: 'A-1', at: t });
+  assert.equal(owner.router.state.stop, false, 'nothing happens until the owner looks');
+
+  await owner.tick();
+  await owner.router.settled();
+  assert.equal(stopSeen, true);
+  assert.equal((await shared.storage.session.get('stop-request'))['stop-request'], undefined, 'the key is cleared');
+});
+
+test('a stop-request left from before this crawl started, or aimed at another owner, is ignored', { timeout: 10000 }, async () => {
+  let t = 1_000_000;
+  let release;
+  const held = new Promise((r) => (release = r));
+  let stopped;
+  const env = setup({ clock: () => t, crawl: async (args) => { await held; stopped = args.shouldStop(); return { total: 1 }; } });
+  await withCompany(env);
+  await env.chrome.storage.session.set({ 'stop-request': { ownerId: 'owner-1', at: t - 5000 } });
+  await startCrawl(env);
+  await flushMicrotasks();
+  await env.tick();
+  await env.chrome.storage.session.set({ 'stop-request': { ownerId: 'someone-else', at: t + 5 } });
+  t += 10;
+  await env.tick();
+  release();
+  await env.router.settled();
+  assert.equal(stopped, false);
+});
+
+test('Stop on the owner itself still stops at once', { timeout: 10000 }, async () => {
+  const env = setup({ crawl: async (args) => { for (let i = 0; i < 400 && !args.shouldStop(); i += 1) await new Promise((r) => setTimeout(r, 5)); return { total: 1 }; } });
+  await withCompany(env);
+  await startCrawl(env);
+  await flushMicrotasks();
+  await post(env.router, '/api/stop', {});
+  await env.router.settled();
+  assert.equal((await env.chrome.storage.session.get('stop-request'))['stop-request'], undefined);
+});
+
+test('the crawl opens a "crawl" port to the service worker with the Teams tab and its owner, and closes it at the end', { timeout: 10000 }, async () => {
+  const env = setup({ tabs: [{ id: 5, windowId: 1, url: 'https://teams.microsoft.com/v2/' }] });
+  await withCompany(env);
+  await startCrawl(env);
+  await env.router.settled();
+  assert.equal(env.chrome.ports.length, 1);
+  const [port] = env.chrome.ports;
+  assert.equal(port.name, 'crawl');
+  assert.deepEqual(port.messages, [{ tabId: 5, ownerId: 'owner-1' }]);
+  assert.equal(port.disconnected, true);
+});
+
+test('a store write error is shown on screen as a warning event, not only logged', { timeout: 10000 }, async () => {
+  const env = setup();
+  await withCompany(env);
+  const events = [];
+  env.router.subscribe((e) => events.push(e));
+  const realSet = env.chrome.storage.local.set;
+  env.chrome.storage.local.set = async () => { throw new Error('QUOTA_BYTES quota exceeded'); };
+  env.store.saveGraph('acme', graphWith(2));
+  await env.store.flush();
+  env.chrome.storage.local.set = realSet;
+  const warn = events.find((e) => e.type === 'warning' && /QUOTA_BYTES/.test(e.message));
+  assert.ok(warn, JSON.stringify(events));
+  assert.match(warn.message, /could not save/i);
+});
+
+test('shutdown also flushes pending store writes on a best-effort basis', { timeout: 10000 }, async () => {
+  const env = setup();
+  await withCompany(env);
+  let flushed = 0;
+  const realFlush = env.store.flush;
+  env.store.flush = () => { flushed += 1; return realFlush(); };
+  await env.router.shutdown();
+  assert.equal(flushed, 1);
+});
+
+test('POST /api/crawl takes the permission promise handed over by the shim', { timeout: 10000 }, async () => {
+  const env = setup({ grantDebugger: false });
+  await withCompany(env);
+  await env.router.handle({ method: 'POST', path: '/api/crawl', body: '{"seed":"ana@example.com","depth":1}', permission: Promise.resolve(true) });
+  await env.router.settled();
+  assert.equal(env.driver.trusted, true);
+  assert.deepEqual(env.chrome.permissionRequests, [], 'the router did not ask a second time');
 });

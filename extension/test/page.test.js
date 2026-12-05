@@ -450,3 +450,96 @@ test('waitForLogin announces the login form once and returns false on timeout', 
   assert.match(steps[0], /Login screen detected/);
   assert.ok(Date.now() - t0 < 1500, 'the last sleep is capped by the deadline');
 });
+
+/* --- goto honours waitUntil (review fix 5) --- */
+
+const NEW_DOC = () => dom.window.eval('delete window.__tocGotoMark');
+
+test('goto(domcontentloaded) resolves on the NEW document being parsed, without waiting for the load event', async () => {
+  const fc = fakeChrome();
+  const page = createPage(7, { chromeApi: fc.chromeApi });
+  let done = false;
+  const nav = page.goto('https://teams.microsoft.com/v2/', { waitUntil: 'domcontentloaded', timeout: 3000 }).then(() => { done = true; });
+  await sleep(350);
+  assert.equal(done, false, 'the old document still answers "complete": that is stale, not the new page');
+  Object.defineProperty(dom.window.document, 'readyState', { value: 'loading', configurable: true });
+  NEW_DOC();
+  await sleep(350);
+  assert.equal(done, false, 'the new document is still loading');
+  Object.defineProperty(dom.window.document, 'readyState', { value: 'interactive', configurable: true });
+  await nav;
+  assert.equal(done, true);
+  assert.equal(fc.tab.status, 'loading', 'the load event never came');
+});
+
+test('goto with no waitUntil behaves like domcontentloaded', async () => {
+  const fc = fakeChrome();
+  const page = createPage(7, { chromeApi: fc.chromeApi });
+  const nav = page.goto('https://teams.microsoft.com/v2/', { timeout: 3000 });
+  await sleep(150);
+  NEW_DOC();
+  await nav;
+});
+
+test('goto(load) still waits for the complete status, even if the new document is already interactive', async () => {
+  const fc = fakeChrome();
+  const page = createPage(7, { chromeApi: fc.chromeApi });
+  let done = false;
+  const nav = page.goto('https://teams.microsoft.com/v2/', { waitUntil: 'load', timeout: 3000 }).then(() => { done = true; });
+  await sleep(150);
+  NEW_DOC();
+  await sleep(350);
+  assert.equal(done, false);
+  fc.finishLoading();
+  await nav;
+});
+
+/* --- poll rethrows errors that cannot get better (review fix 8) --- */
+
+test('an invalid selector fails at once instead of polling until the timeout', async () => {
+  const fc = fakeChrome();
+  const page = createPage(7, { chromeApi: fc.chromeApi });
+  const t0 = Date.now();
+  await assert.rejects(page.locator('a[').click({ timeout: 3000 }), /not a valid selector|SyntaxError/i);
+  assert.ok(Date.now() - t0 < 1000, `took ${Date.now() - t0} ms`);
+});
+
+test('an unknown engine op and a closed tab fail at once', async () => {
+  const fc = fakeChrome();
+  const page = createPage(7, { chromeApi: fc.chromeApi });
+  const t0 = Date.now();
+  await assert.rejects(
+    page.waitForFunction(() => { throw new Error('engine: unknown op "zap"'); }, undefined, { timeout: 3000 }),
+    /unknown op/,
+  );
+  await assert.rejects(
+    page.waitForFunction(() => { throw new Error('No tab with id: 7.'); }, undefined, { timeout: 3000 }),
+    /No tab with id/,
+  );
+  assert.ok(Date.now() - t0 < 1000);
+});
+
+test('an ordinary page error is still retried until the timeout', async () => {
+  const fc = fakeChrome();
+  const page = createPage(7, { chromeApi: fc.chromeApi });
+  let calls = 0;
+  await assert.rejects(
+    page.waitForFunction(() => { calls += 1; throw new Error('Frame was removed'); }, undefined, { timeout: 400 }),
+    (e) => e.name === 'TimeoutError',
+  );
+  assert.ok(calls > 1);
+});
+
+test('trusted click: once mousePressed went out it is never retried; a failed mouseReleased throws', async () => {
+  const fc = fakeChrome();
+  const page = createPage(7, { chromeApi: fc.chromeApi, platform: 'MacIntel' });
+  page.driver.setTrustedAvailable(true);
+  assert.equal(await page.driver.escalate(), true);
+  const sent = [];
+  fc.chromeApi.debugger.sendCommand = async (target, method, params) => {
+    sent.push(params.type);
+    if (params.type === 'mouseReleased') throw new Error('Debugger is not attached');
+  };
+  await assert.rejects(page.locator('#a').click({ timeout: 2000 }), /not attached/);
+  assert.deepEqual(sent, ['mouseMoved', 'mousePressed', 'mouseReleased'], 'exactly one press');
+});

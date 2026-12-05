@@ -38,17 +38,27 @@ test('saveGraph is synchronous for the caller: it queues, and flush() makes it l
   assert.ok(area.data.get('org:acme').generatedAt, 'generatedAt is stamped, like legacy');
 });
 
-test('writes to one key run in call order even when the first one is the slowest', async () => {
-  // Without the per-key queue the 3 ms write would finish AFTER the 1 ms one
-  // and the older graph would win.
+test('saves to one key coalesce: one write in flight plus one pending, and the newest graph wins', async () => {
+  // Without coalescing 50 saves queue 50 full-graph writes (O(n^2) bytes) and the
+  // slow first one could even land after a later one.
   let sets = 0;
-  const { store, area } = newStore({}, { delay: (n, op) => (op === 'set' ? [30, 10, 1][sets++] ?? 0 : 0) });
-  store.saveGraph('acme', graphWith(1));
-  store.saveGraph('acme', graphWith(2));
-  store.saveGraph('acme', graphWith(3));
+  const { store, area } = newStore({}, { delay: (n, op) => (op === 'set' ? (sets++ === 0 ? 30 : 1) : 0) });
+  for (let i = 1; i <= 50; i += 1) store.saveGraph('acme', graphWith(i));
   await store.flush();
-  assert.equal(Object.keys(area.data.get('org:acme').people).length, 3);
-  assert.equal(area.calls.filter((c) => c.op === 'set').length, 3);
+  assert.equal(Object.keys(area.data.get('org:acme').people).length, 50);
+  assert.equal(area.calls.filter((c) => c.op === 'set').length, 2, 'one in flight, one pending');
+});
+
+test('flush() waits for the pending write behind the one in flight, and is idle afterwards', async () => {
+  const { store, area } = newStore({}, { delay: (n, op) => (op === 'set' ? 20 : 0) });
+  store.saveGraph('acme', graphWith(1));
+  await new Promise((r) => setTimeout(r, 5)); // the first write is now in flight
+  store.saveGraph('acme', graphWith(2));
+  await store.flush();
+  assert.equal(Object.keys(area.data.get('org:acme').people).length, 2);
+  const before = area.calls.length;
+  await store.flush();
+  assert.equal(area.calls.length, before);
 });
 
 test('the graph is snapshotted when the write runs, so a mutated graph persists its latest state', async () => {
@@ -77,6 +87,26 @@ test('a failing write does not block the writes behind it, and reports through o
   store.saveGraph('acme', graphWith(2));
   await store.flush();
   assert.deepEqual(errors, ['quota']);
+  assert.equal(Object.keys(area.data.get('org:acme').people).length, 2);
+});
+
+test('the error handler can be replaced later (the router does it), and a failed write is retried by the next save', async () => {
+  const area = makeArea();
+  let failing = true;
+  const realSet = area.set;
+  area.set = async (items) => {
+    if (failing) throw new Error('QUOTA_BYTES quota exceeded');
+    return realSet(items);
+  };
+  const store = createStore({ area, onError: () => assert.fail('replaced handler must win') });
+  const seen = [];
+  store.setOnError((e) => seen.push(e.message));
+  store.saveGraph('acme', graphWith(1));
+  await store.flush();
+  assert.deepEqual(seen, ['QUOTA_BYTES quota exceeded']);
+  failing = false;
+  store.saveGraph('acme', graphWith(2));
+  await store.flush();
   assert.equal(Object.keys(area.data.get('org:acme').people).length, 2);
 });
 

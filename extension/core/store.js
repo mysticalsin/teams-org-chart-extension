@@ -111,9 +111,13 @@ export function rotateBackups(copies) {
  *           onError?: (error: Error) => void }} options
  *   `area` is chrome.storage.local in production and an in-memory fake in tests.
  */
-export function createStore({ area, onError = (error) => console.warn(`store: ${error?.message ?? error}`) }) {
+export function createStore({ area, onError: initialOnError = (error) => console.warn(`store: ${error?.message ?? error}`) }) {
+  let onError = initialOnError;
+
   /* --- per-key serial queue --- */
   const tails = new Map();
+  /** Graph saves running (or about to run again) per key; see saveGraph. */
+  const savers = new Map();
 
   /** Runs `job` after everything already queued on `key`. A failed job does not block the next one. */
   function enqueue(key, job) {
@@ -130,7 +134,7 @@ export function createStore({ area, onError = (error) => console.warn(`store: ${
 
   /** Resolves when every write queued so far (and any queued meanwhile) has finished. */
   async function flush() {
-    while (tails.size > 0) await Promise.all([...tails.values()]);
+    while (tails.size > 0 || savers.size > 0) await Promise.all([...tails.values(), ...savers.values()]);
   }
 
   const rawGet = async (key) => (await area.get(key))?.[key];
@@ -170,18 +174,43 @@ export function createStore({ area, onError = (error) => console.warn(`store: ${
   }
 
   /**
-   * Queues the write and returns at once.
+   * Saves the graph and returns at once.
    *
-   * The snapshot is taken when the job RUNS, not when it is queued: the crawler
-   * keeps mutating the same graph object, and saves queued behind a slow write
-   * then all persist the newest state (the earlier ones are simply superseded).
-   * generatedAt is stamped at that moment, as legacy did on each write.
+   * The crawler calls this after every person, and each write is the whole graph
+   * (photos included), so queueing one write per call would cost O(n^2) bytes and
+   * an unbounded queue. Saves to one key are coalesced instead: at most one write
+   * in flight plus one "dirty" flag. A save that arrives while a write is running
+   * only remembers the newest graph; when the write ends, one more write follows.
+   *
+   * The snapshot is taken when the write RUNS, not when it was asked for: the
+   * crawler keeps mutating the same graph object, so the write persists the newest
+   * state. generatedAt is stamped at that moment, as legacy did on each write.
+   * The returned promise resolves when the write that covers this call has ended.
    */
   function saveGraph(slug, graph) {
     const key = keys.org(need(slug));
-    const done = enqueue(key, () => area.set({ [key]: { ...graph, generatedAt: new Date().toISOString() } }));
-    done.catch(onError);
-    return done;
+    const running = savers.get(key);
+    if (running) {
+      running.graph = graph;
+      running.dirty = true;
+      return running.done;
+    }
+    const saver = { graph, dirty: false, done: undefined };
+    saver.done = (async () => {
+      try {
+        do {
+          saver.dirty = false;
+          // Through the key's queue, so a backup or a read never sees a half-ordered state.
+          await enqueue(key, () => area.set({ [key]: { ...saver.graph, generatedAt: new Date().toISOString() } })).catch(
+            (error) => onError(error),
+          );
+        } while (saver.dirty);
+      } finally {
+        savers.delete(key);
+      }
+    })();
+    savers.set(key, saver);
+    return saver.done;
   }
 
   /* --- backups --- */
@@ -372,6 +401,10 @@ export function createStore({ area, onError = (error) => console.warn(`store: ${
   return {
     keys,
     flush,
+    /** Replaces the write-error handler (the router uses it to show errors on screen). */
+    setOnError: (handler) => {
+      onError = handler;
+    },
     loadGraph,
     saveGraph,
     backupGraph,

@@ -14,7 +14,7 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 5));
  * (the shim only needs them to exist), and `realFetch`/`RealEventSource` record
  * what the shim lets through to the network.
  */
-function boot({ loader, router = makeRouter() } = {}) {
+function boot({ loader, router = makeRouter(), grant = true } = {}) {
   const dom = new JSDOM('<!doctype html><body></body>', { url: 'https://panel.test/app.html', runScripts: 'outside-only' });
   const { window } = dom;
   const passed = { fetch: [], eventSource: [] };
@@ -27,6 +27,15 @@ function boot({ loader, router = makeRouter() } = {}) {
   window.EventSource = function RealEventSource(url) {
     passed.eventSource.push(url);
     this.url = url;
+  };
+  window.permissionRequests = [];
+  window.chrome = {
+    permissions: {
+      request(request) {
+        window.permissionRequests.push(request);
+        return Promise.resolve(grant);
+      },
+    },
   };
   window.__routerLoader = loader ?? (() => Promise.resolve(router));
   window.eval(SHIM);
@@ -114,18 +123,38 @@ test('the CSV leaves as a Blob with the right type and download headers', async 
   assert.equal((await again.text()).slice(0, 4), 'name');
 });
 
-test('POST /api/crawl asks for the permission synchronously, inside the click, before awaiting anything', async () => {
-  const { window, router } = boot();
-  await tick(); // the router has loaded by the time a person can click
+test('POST /api/crawl asks for the permission itself, synchronously in the click, even before the router has loaded', { timeout: 10000 }, async () => {
+  let ready;
+  const router = makeRouter();
+  const { window } = boot({ router, loader: () => new Promise((resolve) => (ready = () => resolve(router))) });
   const pending = window.fetch('/api/crawl', { method: 'POST', body: '{"seed":"a@x.com"}' });
-  assert.equal(router.preflights, 1, 'called in the same tick as fetch(), before any await');
-  assert.equal(router.requests.length, 0, 'the request itself is still waiting');
+  assert.deepEqual(plain(window.permissionRequests), [{ permissions: ['debugger'] }], 'asked in the same tick as fetch()');
+  assert.equal(router.requests.length, 0, 'the router is not even loaded');
+  ready();
   await pending;
   assert.equal(router.requests.length, 1);
+  assert.equal(await router.requests[0].permission, true, 'the promise is handed to the router');
 
   await window.fetch('/api/crawl'); // a GET is not a crawl start
   await window.fetch('/api/stop', { method: 'POST', body: '{}' });
-  assert.equal(router.preflights, 1);
+  assert.equal(window.permissionRequests.length, 1);
+});
+
+test('no permission prompt for a crawl request that is obviously invalid (no seed, or no "@")', { timeout: 10000 }, async () => {
+  const { window, router } = boot();
+  for (const body of ['{}', '{"seed":"Ana Silva"}', '{"seed":42}', 'not json', undefined]) {
+    await window.fetch('/api/crawl', { method: 'POST', body });
+  }
+  assert.equal(window.permissionRequests.length, 0);
+  assert.equal(router.requests.length, 5, 'the router still answers them (400)');
+  assert.equal(router.requests[0].permission, undefined);
+});
+
+test('a rejected permission request reaches the router as a promise that resolves false-ish, never as an unhandled rejection', { timeout: 10000 }, async () => {
+  const { window, router } = boot();
+  window.chrome.permissions.request = () => Promise.reject(new Error('blocked'));
+  await window.fetch('/api/crawl', { method: 'POST', body: '{"seed":"a@x.com"}' });
+  assert.equal(await router.requests[0].permission, false);
 });
 
 test('requests made before the router has loaded wait for it, in order', async () => {
@@ -208,7 +237,7 @@ test('a router that cannot load fires "error" on the progress source', async () 
   assert.equal(source.readyState, 2);
 });
 
-test('pagehide tells the router to shut the crawl down', async () => {
+test('pagehide tells the router to shut the crawl down', { timeout: 10000 }, async () => {
   const { window, router } = boot();
   await tick();
   window.dispatchEvent(new window.Event('pagehide'));

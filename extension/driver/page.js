@@ -25,6 +25,15 @@ const POLL_MS = 150; // Playwright retries actionability checks on a similar cad
 const DEFAULT_TIMEOUT = 30_000; // Playwright's default
 const TEAMS_PATTERNS = ['https://teams.microsoft.com/*', 'https://teams.cloud.microsoft/*'];
 
+// Injected into the page (self-contained): stamps the document that is about to be replaced...
+function markDocument() {
+  window.__tocGotoMark = true;
+}
+// ...and tells whether the answering document is a new one (no stamp) and how far it has loaded.
+function probeDocument() {
+  return { isNew: window.__tocGotoMark !== true, readyState: document.readyState };
+}
+
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 class TimeoutError extends Error {
@@ -43,7 +52,14 @@ const timeoutMessage = (what, ms, waitingFor) =>
   `${what}: Timeout ${ms}ms exceeded.\nCall log:\n  - ${waitingFor}`;
 
 // A closed tab will never answer, so polling it until the timeout is pointless.
-const isFatal = (err) => /No tab with id|tab was closed/i.test(String(err?.message));
+// The same goes for mistakes in the request itself: a malformed selector or an
+// unknown engine op fails identically on every retry, so it is reported at once.
+// `err.fatal` marks errors raised by the driver (a click that was already half sent).
+const isFatal = (err) =>
+  err?.fatal === true ||
+  /No tab with id|tab was closed|is not a valid selector|SyntaxError|engine: unknown op/i.test(
+    `${err?.name ?? ''} ${err?.message ?? ''}`,
+  );
 
 // RegExp does not survive structured clone, so it travels as source + flags.
 const ser = (v) => (v instanceof RegExp ? { source: v.source, flags: v.flags } : v);
@@ -120,7 +136,7 @@ export function createPage(tabId, { chromeApi = globalThis.chrome, log = () => {
 
   /**
    * Polls `attempt` until it returns { done: true, value }. Errors are retried
-   * (the page may be mid-navigation) except a closed tab; on timeout the last
+   * (the page may be mid-navigation) except the ones isFatal() names; on timeout the last
    * error, if any, is dropped in favor of a Playwright-style TimeoutError.
    */
   async function poll(what, waitingFor, opts, attempt) {
@@ -246,7 +262,13 @@ export function createPage(tabId, { chromeApi = globalThis.chrome, log = () => {
           if (!p.found || !p.visible) return p;
           await cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x: p.x, y: p.y });
           await cdp('Input.dispatchMouseEvent', { type: 'mousePressed', x: p.x, y: p.y, button: 'left', buttons: 1, clickCount: 1 });
-          await cdp('Input.dispatchMouseEvent', { type: 'mouseReleased', x: p.x, y: p.y, button: 'left', buttons: 0, clickCount: 1 });
+          // The press went out. Retrying the whole click from here could click twice,
+          // so a failed release is final (poll rethrows it at once).
+          try {
+            await cdp('Input.dispatchMouseEvent', { type: 'mouseReleased', x: p.x, y: p.y, button: 'left', buttons: 0, clickCount: 1 });
+          } catch (err) {
+            throw Object.assign(new Error(`click interrupted after mousePressed: ${err?.message ?? err}`), { fatal: true });
+          }
           return p;
         });
       },
@@ -370,15 +392,24 @@ export function createPage(tabId, { chromeApi = globalThis.chrome, log = () => {
     },
 
     /**
-     * Navigates the tab and waits for it to finish loading. Chrome reports
-     * 'loading' then 'complete'; we require seeing the navigation start so a
-     * stale 'complete' from the previous page does not end the wait early.
-     * Same-document navigations (hash change) may never report 'loading', so
-     * after a short grace period an already-complete tab also counts.
+     * Navigates the tab and waits like Playwright's waitUntil.
+     *
+     * 'load' (and only 'load'): Chrome reports 'loading' then 'complete'; we require
+     * seeing the navigation start so a stale 'complete' from the previous page does
+     * not end the wait early. Same-document navigations (hash change) may never
+     * report 'loading', so after a short grace period an already-complete tab also counts.
+     *
+     * 'domcontentloaded' (the default): heavy Teams can take longer than the
+     * crawler's timeout to reach 'complete', so it is enough that the navigation
+     * started and the NEW document answers a probe with readyState !== 'loading'.
+     * The old document is told apart by a mark stamped on it before navigating (a
+     * new document does not have it), which is the stale-'complete' guard again.
      */
     async goto(target, opts = {}) {
       const ms = timeoutOf(opts);
       const GRACE_MS = 1000;
+      const PROBE_MS = 100;
+      const waitUntil = opts.waitUntil ?? 'domcontentloaded';
       let started = false;
       let finish;
       const done = new Promise((resolve) => (finish = resolve));
@@ -393,7 +424,9 @@ export function createPage(tabId, { chromeApi = globalThis.chrome, log = () => {
       const t0 = Date.now();
       let timer;
       let watchdog;
+      let probing = false;
       try {
+        if (waitUntil !== 'load') await exec(markDocument, []).catch(() => {});
         await chromeApi.tabs.update(tabId, { url: target });
         const timedOut = new Promise((_, reject) => {
           if (ms === Infinity) return;
@@ -401,18 +434,29 @@ export function createPage(tabId, { chromeApi = globalThis.chrome, log = () => {
             () =>
               reject(
                 new TimeoutError(
-                  timeoutMessage('page.goto', ms, `navigating to ${JSON.stringify(target)}, waiting until "${opts.waitUntil ?? 'load'}"`),
+                  timeoutMessage('page.goto', ms, `navigating to ${JSON.stringify(target)}, waiting until "${waitUntil}"`),
                 ),
               ),
             ms,
           );
         });
-        // Fallback for navigations that never announce themselves.
+        // Fallback for navigations that never announce themselves; and, for
+        // domcontentloaded, the probe of the new document.
         watchdog = setInterval(async () => {
-          if (started || Date.now() - t0 < GRACE_MS) return;
-          const tab = await chromeApi.tabs.get(tabId).catch(() => null);
-          if (tab?.status === 'complete') finish();
-        }, 250);
+          if (probing) return;
+          probing = true;
+          try {
+            if (waitUntil !== 'load' && started) {
+              const fresh = await exec(probeDocument, []).catch(() => undefined);
+              if (fresh?.isNew && fresh.readyState !== 'loading') finish();
+            }
+            if (started || Date.now() - t0 < GRACE_MS) return;
+            const tab = await chromeApi.tabs.get(tabId).catch(() => null);
+            if (tab?.status === 'complete') finish();
+          } finally {
+            probing = false;
+          }
+        }, PROBE_MS);
         await Promise.race([done, timedOut]);
       } finally {
         clearTimeout(timer);

@@ -26,14 +26,19 @@
       });
     };
 
+  // The router starts loading right now, at shim start; requests made before it
+  // arrives simply wait on this promise.
+  var ready;
+  try {
+    ready = Promise.resolve(load());
+  } catch (error) {
+    ready = Promise.reject(error);
+  }
   var router;
-  // Requests made before the router has loaded simply wait on this promise.
-  var ready = Promise.resolve()
-    .then(load)
-    .then(function (loaded) {
-      router = loaded;
-      return loaded;
-    });
+  ready = ready.then(function (loaded) {
+    router = loaded;
+    return loaded;
+  });
   // A failed load is reported to each caller below; this keeps it from also
   // surfacing as an unhandled rejection.
   ready.catch(function () {});
@@ -56,20 +61,51 @@
     return new Response(body, { status: result.status, headers: result.headers });
   }
 
+  /** True when the body is a JSON object with a seed containing '@'. */
+  function looksLikeCrawl(body) {
+    if (!(window.chrome && window.chrome.permissions)) return false;
+    try {
+      var seed = JSON.parse(body || '{}').seed;
+      return typeof seed === 'string' && seed.indexOf('@') !== -1;
+    } catch (error) {
+      return false;
+    }
+  }
+
   window.fetch = function (input, init) {
     var url = apiUrl(input);
     if (!url) return realFetch(input, init);
 
     var method = String((init && init.method) || (input && input.method) || 'GET').toUpperCase();
 
-    /* chrome.permissions.request only works inside the user gesture that started
-       the click, and that gesture is gone after the first await. So it is asked
-       here, synchronously, before anything below waits for the router. */
-    if (method === 'POST' && url.pathname === '/api/crawl' && router) router.preflightPermission();
-
     var body = init && typeof init.body === 'string' ? init.body : undefined;
+
+    /* chrome.permissions.request only works inside the user gesture that started
+       the click, and that gesture is gone after the first await. So the shim asks
+       here, synchronously, without needing the router, and hands the promise over.
+       It is skipped when the request is obviously invalid (the router will answer
+       400). A 409 (a crawl already running) cannot be known synchronously, so that
+       case may still show the prompt once. */
+    var permission;
+    if (method === 'POST' && url.pathname === '/api/crawl' && looksLikeCrawl(body)) {
+      try {
+        permission = Promise.resolve(window.chrome.permissions.request({ permissions: ['debugger'] })).then(
+          function (granted) {
+            return Boolean(granted);
+          },
+          function () {
+            return false;
+          },
+        );
+      } catch (error) {
+        permission = Promise.resolve(false);
+      }
+    }
+
     return ready.then(function (loaded) {
-      return loaded.handle({ method: method, path: url.pathname + url.search, body: body }).then(toResponse);
+      var request = { method: method, path: url.pathname + url.search, body: body };
+      if (permission) request.permission = permission;
+      return loaded.handle(request).then(toResponse);
     });
   };
 

@@ -28,6 +28,8 @@ const MAX_BODY = 1_000_000;
 export const LOCK_KEY = 'crawl-lock';
 export const LOCK_REFRESH_MS = 5000;
 export const LOCK_STALE_MS = 30_000;
+/** A Stop pressed in a view that does not own the lock (see /api/stop). */
+export const STOP_KEY = 'stop-request';
 
 const JSON_HEADERS = { 'Content-Type': 'application/json; charset=utf-8' };
 const reply = (status, body) => ({ status, headers: { ...JSON_HEADERS }, body: JSON.stringify(body) });
@@ -63,6 +65,8 @@ export function parseBody(raw) {
  * @param {string}  [deps.platform]
  * @param {() => string} [deps.newId]
  * @param {() => number} [deps.now]
+ * @param {Function} [deps.setIntervalFn]    heartbeat timer; replaceable for tests
+ * @param {Function} [deps.clearIntervalFn]
  */
 export function createRouter(deps) {
   const {
@@ -76,6 +80,8 @@ export function createRouter(deps) {
     platform = 'unknown',
     newId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`,
     now = () => Date.now(),
+    setIntervalFn = (fn, ms) => setInterval(fn, ms),
+    clearIntervalFn = (timer) => clearInterval(timer),
   } = deps;
 
   const ownerId = newId();
@@ -96,16 +102,28 @@ export function createRouter(deps) {
 
   /* --- progress events --- */
 
-  function broadcast(event) {
+  function broadcast(event, { persist = true } = {}) {
     state.log.push(event);
 
     // Also to the persistent log: the panel can be closed and the ring buffer
     // is what is left to understand what happened afterwards.
     const line = formatProgress(event);
-    if (line && state.company) store.appendLog(state.company, line.replace(/\s+$/, ''));
+    if (persist && line && state.company) store.appendLog(state.company, line.replace(/\s+$/, ''));
 
     for (const client of state.clients) client(event);
   }
+
+  /* A failed write (quota, disk) would otherwise only reach the console, and the
+     crawl would go on as if everything were saved. It is shown as a warning (red,
+     the crawl keeps going), and not written to the persistent log: that write
+     would be the one failing. Repeats (one per person) are shown once. */
+  let lastStoreError;
+  store.setOnError?.((error) => {
+    const message = `Warning: could not save to this browser's storage (${error?.message ?? error}). What is on screen may not survive closing the panel.`;
+    if (message === lastStoreError) return;
+    lastStoreError = message;
+    broadcast({ type: 'warning', message }, { persist: false });
+  });
 
   /** Subscribes to progress events. Replays what already happened first, like the SSE route. */
   function subscribe(listener) {
@@ -129,7 +147,9 @@ export function createRouter(deps) {
   async function acquireLock(tabId = null) {
     if (await lockedByOther()) return false;
     await session.set({ [LOCK_KEY]: { ownerId, tabId, startedAt: now(), heartbeatAt: now() } });
-    return true;
+    // get-then-set is not atomic: another view may have written in between. The
+    // last writer wins, so read back and only claim the lock if it is still ours.
+    return (await readLock())?.ownerId === ownerId;
   }
 
   /** The Teams tab is only known after the lock is taken (the lock comes first, so two clicks cannot both open tabs). */
@@ -144,17 +164,31 @@ export function createRouter(deps) {
     if (lock?.ownerId === ownerId) await session.remove(LOCK_KEY);
   }
 
-  /** Keeps the lock fresh; if someone took it over meanwhile, this crawl stops. */
-  function startHeartbeat(setTimer = setInterval, clearTimer = clearInterval) {
-    const timer = setTimer(async () => {
+  /**
+   * Keeps the lock fresh; if someone took it over meanwhile, this crawl stops.
+   * Also where a Stop pressed in another view is noticed (STOP_KEY).
+   * Started the moment the lock is taken: everything before the crawl proper
+   * (opening Teams, the permission, waiting for the login) can take minutes, far
+   * more than LOCK_STALE_MS.
+   */
+  function startHeartbeat() {
+    const startedAt = now();
+    const timer = setIntervalFn(async () => {
       const lock = await readLock().catch(() => undefined);
       if (lock && lock.ownerId !== ownerId) {
         state.stop = true;
         return;
       }
       if (lock) await session.set({ [LOCK_KEY]: { ...lock, heartbeatAt: now() } }).catch(() => {});
+
+      const request = (await session.get(STOP_KEY).catch(() => undefined))?.[STOP_KEY];
+      if (request && request.ownerId === ownerId) {
+        // A request from before this crawl started belongs to an earlier one.
+        if ((request.at ?? 0) >= startedAt) state.stop = true;
+        await session.remove(STOP_KEY).catch(() => {});
+      }
     }, LOCK_REFRESH_MS);
-    return () => clearTimer(timer);
+    return () => clearIntervalFn(timer);
   }
 
   /* --- permissions --- */
@@ -228,9 +262,9 @@ export function createRouter(deps) {
 
   /* --- the crawl --- */
 
-  async function runCrawl({ seedEmail, scope, fresh, full, slug }) {
+  async function runCrawl({ seedEmail, scope, fresh, full, slug, stopHeartbeat }) {
     let page;
-    let stopHeartbeat = () => {};
+    let port;
     try {
       // Re-read on every crawl, so a selectors override takes effect with no reload.
       const config = await store.withCompanySelectors(await loadBaseConfig(), slug);
@@ -257,6 +291,14 @@ export function createRouter(deps) {
       broadcast({ type: 'log', message: 'Looking for the Teams tab...' });
       const { tab, opened } = await ensureTeamsTab(config.teamsUrl);
       await setLockTab(tab.id);
+      // The service worker outlives this page: if the panel is closed mid-crawl
+      // it detaches the debugger (the yellow bar) and frees the lock for us.
+      try {
+        port = chromeApi.runtime.connect?.({ name: 'crawl' });
+        port?.postMessage({ tabId: tab.id, ownerId });
+      } catch {
+        port = undefined;
+      }
       page = createPage(tab.id, {
         chromeApi,
         platform,
@@ -299,8 +341,6 @@ export function createRouter(deps) {
             'In a large area this takes hours — you can press "Stop" at any time, and what was already collected stays saved.',
         });
       }
-
-      stopHeartbeat = startHeartbeat();
 
       // Reads the rendered HTML. Network capture is no good for the hierarchy:
       // 123 responses observed, zero recognizable relations.
@@ -419,6 +459,11 @@ export function createRouter(deps) {
       await store.flush().catch(() => {});
       await Promise.resolve(page?.driver?.detach?.()).catch(() => {});
       await releaseLock().catch(() => {});
+      try {
+        port?.disconnect();
+      } catch {
+        // already gone
+      }
       state.running = false;
       state.stop = false;
     }
@@ -428,10 +473,11 @@ export function createRouter(deps) {
 
   /**
    * Answers one request.
-   * @param {{ method?: string, path: string, body?: string }} request  `path` may carry a query string
+   * @param {{ method?: string, path: string, body?: string, permission?: Promise<boolean> }} request
+   *   `path` may carry a query string; `permission` is the promise of the shim's chrome.permissions.request
    * @returns {Promise<{ status: number, headers: object, body: string }>}
    */
-  async function handle({ method = 'GET', path, body: rawBody }) {
+  async function handle({ method = 'GET', path, body: rawBody, permission }) {
     let pathname;
     try {
       ({ pathname } = new URL(path, 'http://extension.invalid'));
@@ -545,10 +591,20 @@ export function createRouter(deps) {
       const slug = await currentSlug();
       if (!slug) return reply(409, { error: 'choose or create a company before crawling' });
 
+      const scope = resolveScope(body.depth);
+
       state.running = true;
-      if (!(await acquireLock())) {
+      if (!(await acquireLock().catch(() => false))) {
         state.running = false;
         return reply(409, { error: 'a crawl is already in progress' });
+      }
+      // From here until runCrawl's finally the lock is ours and must be kept fresh.
+      const stopHeartbeat = startHeartbeat();
+      if (permission) {
+        state.permission = Promise.resolve(permission).then(
+          (granted) => Boolean(granted),
+          () => false,
+        );
       }
       state.stop = false;
       state.log = [];
@@ -557,10 +613,11 @@ export function createRouter(deps) {
       // Answered first, run after: progress reaches the screen through subscribe().
       const started = runCrawl({
         seedEmail,
-        scope: resolveScope(body.depth),
+        scope,
         full: Boolean(body.full),
         fresh: Boolean(body.fresh),
         slug,
+        stopHeartbeat,
       });
       state.crawl = started;
       return reply(200, { ok: true });
@@ -577,7 +634,15 @@ export function createRouter(deps) {
     }
 
     if (method === 'POST' && pathname === '/api/stop') {
-      state.stop = true;
+      // The crawl may belong to another view (side panel vs. full tab). Its flag
+      // is not reachable from here, so the request goes through storage and the
+      // owner's heartbeat picks it up within LOCK_REFRESH_MS.
+      const lock = await readLock().catch(() => undefined);
+      if (lock && lock.ownerId !== ownerId && !isStale(lock)) {
+        await session.set({ [STOP_KEY]: { ownerId: lock.ownerId, at: now() } }).catch(() => {});
+      } else {
+        state.stop = true;
+      }
       return reply(200, { ok: true });
     }
 
@@ -587,6 +652,9 @@ export function createRouter(deps) {
   /** Called when the page goes away mid-crawl: closing the panel stops the crawl (DESIGN section 2). */
   function shutdown() {
     state.stop = true;
+    // Best effort: the page is going away and this may not finish. The graph is
+    // saved after every person, so at most the last person's data is at risk.
+    Promise.resolve(store.flush()).catch(() => {});
     return releaseLock().catch(() => {});
   }
 

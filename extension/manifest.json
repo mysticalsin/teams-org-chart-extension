@@ -3,7 +3,7 @@
   "name": "Teams Org Chart",
   "version": "0.4.0",
   "description": "Maps your company's org chart from Teams web, using your own signed-in session. Everything stays in this browser.",
-  "permissions": ["storage", "unlimitedStorage", "scripting", "tabs", "sidePanel"],
+  "permissions": ["storage", "unlimitedStorage", "scripting", "sidePanel"],
   "optional_permissions": ["debugger"],
   "host_permissions": [
     "https://teams.microsoft.com/*",
