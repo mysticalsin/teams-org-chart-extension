@@ -73,6 +73,35 @@ test('a second capture fills a blank and does not overwrite a different phone', 
   assert.ok(merged.issues.some((issue) => issue.type === 'conflict' && issue.field === 'businessPhone'));
 });
 
+test('the organigram and the workbook follow the same manager, and a missing phone stays blank', () => {
+  const graph = {
+    people: {
+      a: {
+        key: 'a', displayName: 'A Test', email: 'a@contoso.test', directReports: ['b'],
+        jobTitle: 'Lead', department: 'Office', officeLocation: 'Sao Paulo', phone: '+1 111',
+      },
+      b: { key: 'b', displayName: 'B Test', email: 'b@contoso.test', managerKey: 'c', directReports: [], jobTitle: 'Engineer' },
+      c: { key: 'c', displayName: 'C Test', email: 'c@contoso.test', directReports: ['b'], jobTitle: 'Lead', department: 'Office' },
+    },
+  };
+  const html = toCheatSheet(graph, { title: 'Contoso' });
+  const raw = html.slice(html.indexOf('id="org-data">') + 'id="org-data">'.length);
+  const data = JSON.parse(raw.slice(0, raw.indexOf('</script>')));
+  const byId = Object.fromEntries(data.people.map((person) => [person.id, person]));
+  assert.deepEqual(byId.a.reports, []);
+  assert.deepEqual(byId.c.reports, ['b']);
+  assert.equal(byId.b.managerId, 'c');
+  assert.equal(byId.b.phone, null);
+  assert.equal(byId.b.location, null);
+  const files = readZip(Buffer.from(toWorkbookBytes(graph)));
+  const rel = files.find((file) => file.name === 'xl/worksheets/sheet2.xml').content.toString('utf8');
+  assert.match(rel, /b@contoso\.test/);
+  assert.match(rel, /c@contoso\.test/);
+  const peopleSheet = files.find((file) => file.name === 'xl/worksheets/sheet1.xml').content.toString('utf8');
+  assert.match(peopleSheet, /B Test/);
+  assert.doesNotMatch(peopleSheet, /undefined/);
+});
+
 test('excel export has people and relationships, with blank cells where data is missing', () => {
   const graph = syntheticOrg(50);
   const bytes = toWorkbookBytes(graph);

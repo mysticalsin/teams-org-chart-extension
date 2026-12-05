@@ -24,7 +24,7 @@ try {
   --av-ink: #3C362C;
   --shadow-1: 0 1px 2px rgba(23,20,15,.05), 0 8px 24px rgba(23,20,15,.05);
   --shadow-2: 0 20px 60px rgba(23,20,15,.20);
-  --nw: 236px; --nh: 86px; --r: 14px;
+  --nw: 252px; --nh: 112px; --r: 14px;
   color-scheme: light;
 }
 :root[data-theme="dark"] {
@@ -134,17 +134,20 @@ svg.edges { position: absolute; left: 0; top: 0; overflow: visible; pointer-even
 .edge { fill: none; stroke: var(--line-2); stroke-width: 1.5; }
 .edge.on { stroke: var(--accent); stroke-width: 2; }
 .node {
-  position: absolute; width: var(--nw); height: var(--nh); padding: 10px 12px;
-  display: flex; gap: 10px; text-align: left; background: var(--surface);
+  position: absolute; width: var(--nw); height: var(--nh); padding: 8px 10px;
+  display: flex; gap: 8px; text-align: left; background: var(--surface);
   border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow-1);
 }
 .node:hover { border-color: var(--ink-3); }
 .node.sel { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-tint), var(--shadow-1); }
 .node.anc { border-color: var(--accent-line); }
 .node.dim { opacity: .38; }
-.node .nb { min-width: 0; flex: 1; display: flex; flex-direction: column; }
-.node .tt { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.node .mt { margin-top: auto; font: 500 10.5px/1 var(--font-mono); color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.node .nb { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 1px; }
+.node .nm { font-size: 13px; line-height: 1.2; font-weight: 650; }
+.node .tt { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 11.5px; line-height: 1.25; }
+.node .em { font-size: 11px; line-height: 1.25; color: var(--accent); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.node .mt { margin-top: 1px; font: 500 10.5px/1.25 var(--font-mono); color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.node .mg { font-size: 10.5px; line-height: 1.25; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tg {
   position: absolute; right: -11px; top: 50%; transform: translateY(-50%);
   min-width: 22px; height: 22px; border-radius: 11px; border: 1px solid var(--line-2);
@@ -192,13 +195,13 @@ svg.edges { position: absolute; left: 0; top: 0; overflow: visible; pointer-even
       <h1>Contoso</h1>
       <div class="sub">12 people</div>
     </div>
-    <input class="search" id="q" type="search" placeholder="Search name, title, email, department, location" aria-label="Search people">
+    <input class="search" id="q" type="search" placeholder="Search name, email, phone, title, department, location" aria-label="Search people">
   </header>
   <div id="view"></div>
 </div>
 <div class="scrim" id="scrim" hidden></div>
 <aside class="drawer" id="drawer" hidden aria-label="Person"></aside>
-<script type="application/json" id="org-data">{"title":"Contoso","generatedAt":null,"seed":null,"stats":{"people":12,"levels":4,"relationships":11,"withEmail":12,"withPhone":12,"withLocation":12,"departments":3,"missingPeople":0,"cycles":0,"hierarchyCompleteness":1},"issues":[],"people":[{"id":"braga, helena","name":"Braga, Helena","email":"helena.braga@contoso.com","phone":"+55 11 5550-0101","phoneLabel":"Work phone","mobile":"+55 11 9888-0101","title":"Chief Technology Officer","department":"Technology","location":"Sao Paulo","company":"Contoso","managerId":null,"reports":["duarte, camila","nunes, rafael"],"extras":[{"label":"Mobile phone","value":"+55 11 9888-0101"}],"otherEmails":[],"missing":[],"completeness":1,"depth":0,"namesake":false,"source":"dom","below":11,"directReportCount":2},{"id":"coelho, renata","name":"Coelho, Renata","email":"renata.coelho@contoso.com","phone":"+55 11 5550-0112","phoneLabel":"Work phone","mobile":"+55 11 9888-0112","title":"Site Reliability Engineer","department":"Platform","location":"Sao Paulo","company":"Contoso","managerId":"pacheco, diego","reports":[],"extras":[{"label":"Mobile phone","value":"+55 11 9888-0112"}],"otherEmails":[],"missing":[],"completeness":1,"depth":3,"namesake":false,"source":"dom","below":0,"directReportCount":0},{"id":"duarte, camila","name":"Duarte, Camila","email":"camila.duarte@contoso.com","phone":"+55 11 5550-0103","phoneLabel":"Work phone","mobile":"+55 11 9888-0103","title":"Product Manager","department":"Product","location":"Sao Paulo","company":"Contoso","managerId":"braga, helena","reports":["ferraz, aline#aline.ferraz@contoso.com","rocha, marcos vinicius"],"extras":[{"label":"Mobile phone","value":"+55 11 9888-0103"}],"otherEmails":[],"missing":[],"completeness":1,"depth":1,"namesake":false,"source":"dom","below":2,"directReportCount":2},{"id":"ferraz, aline","name":"Ferraz, Aline","email":"aline.ferraz.silva@contoso.com","phone":"+55 11 5550-0107","phoneLabel":"Work phone","mobile":"+55 11 9888-0107","title":"Quality Engineer","department":"Platform","location":"Sao Paulo","company":"Contoso","managerId":"nunes, rafael","reports":[],"extras":[{"label":"Mobile phone","value":"+55 11 9888-0107"}],"otherEmails":[],"missing":[],"completeness":1,"depth":2,"namesake":true,"source":"dom","below":0,"directReportCount":0},{"id":"ferraz, aline#aline.ferraz@contoso.com","name":"Ferraz, Aline","email":"aline.ferraz@contoso.com","phone":"+55 11 5550-0108","phoneLabel":"Work phone","mobile":"+55 11 9888-0108","title":"Product Designer","department":"Product","location":"Sao Paulo","company":"Contoso","managerId":"duarte, camila","reports":[],"extras":[{"label":"Mobile phone","value":"+55 11 9888-0108"}],"otherEmails":[],"missing":[],"completeness":1,"depth":2,"namesake":true,"source":"dom","below":0,"directReportCount":0},{"id":"lima, gustavo","name":"Lima, Gustavo","email":"gustavo.lima@contoso.com","phone":"+55 11 5550-0111","phoneLabel":"Work phone","mobile":"+55 11 9888-0111","title":"Engineering Intern","department":"Platform","location":"Sao Paulo","company":"Contoso","managerId":"tavares, bruno","reports":[],"extras":[{"label":"Mobile phone","value":"+55 11 9888-0111"}],"otherEmails":[],"missing":[],"completeness":1,"depth":3,"namesake":false,"source":"dom","below":0,"directReportCount":0},{"id":"lopes, tatiane","name":"Lopes, Tatiane","email":"tatiane.lopes@contoso.com","phone":"+55 11 5550-0110","phoneLabel":"Work phone","mobile":"+55 11 9888-0110","title":"Junior Software Engineer","department":"Platform","location":"Sao Paulo","company":"Contoso","managerId":"tavares, bruno","reports":[],"extras":[{"label":"Mobile phone","value":"+55 11 9888-0110"}],"otherEmails":[],"missing":[],"completeness":1,"depth":3,"namesake":false,"source":"dom","below":0,"directReportCount":0},{"id":"menezes, larissa","name":"Menezes, Larissa","email":"larissa.menezes@contoso.com","phone":"+55 11 5550-0105","phoneLabel":"Work phone","mobile":"+55 11 9888-0105","title":"Software Engineer","department":"Platform","location":"Sao Paulo","company":"Contoso","managerId":"nunes, rafael","reports":[],"extras":[{"label":"Mobile phone","value":"+55 11 9888-0105"}],"otherEmails":[],"missing":[],"completeness":1,"depth":2,"namesake":false,"source":"dom","below":0,"directReportCount":0},{"id":"nunes, rafael","name":"Nunes, Rafael","email":"rafael.nunes@contoso.com","phone":"+55 11 5550-0102","phoneLabel":"Work phone","mobile":"+55 11 9888-0102","title":"Engineering Manager","department":"Platform","location":"Sao Paulo","company":"Contoso","managerId":"braga, helena","reports":["ferraz, aline","menezes, larissa","pacheco, diego","tavares, bruno"],"extras":[{"label":"Mobile phone","value":"+55 11 9888-0102"}],"otherEmails":[],"missing":[],"completeness":1,"depth":1,"namesake":false,"source":"dom","below":7,"directReportCount":4},{"id":"pacheco, diego","name":"Pacheco, Diego","email":"diego.pacheco@contoso.com","phone":"+55 11 5550-0106","phoneLabel":"Work phone","mobile":"+55 11 9888-0106","title":"Data Engineer","department":"Platform","location":"Sao Paulo","company":"Contoso","managerId":"nunes, rafael","reports":["coelho, renata"],"extras":[{"label":"Mobile phone","value":"+55 11 9888-0106"}],"otherEmails":[],"missing":[],"completeness":1,"depth":2,"namesake":false,"source":"dom","below":1,"directReportCount":1},{"id":"rocha, marcos vinicius","name":"Rocha, Marcos Vinicius","email":"marcos.rocha@contoso.com","phone":"+55 11 5550-0109","phoneLabel":"Work phone","mobile":"+55 11 9888-0109","title":"Product Analyst","department":"Product","location":"Sao Paulo","company":"Contoso","managerId":"duarte, camila","reports":[],"extras":[{"label":"Mobile phone","value":"+55 11 9888-0109"}],"otherEmails":[],"missing":[],"completeness":1,"depth":2,"namesake":false,"source":"dom","below":0,"directReportCount":0},{"id":"tavares, bruno","name":"Tavares, Bruno","email":"bruno.tavares@contoso.com","phone":"+55 11 5550-0104","phoneLabel":"Work phone","mobile":"+55 11 9888-0104","title":"Senior Software Engineer","department":"Platform","location":"Sao Paulo","company":"Contoso","managerId":"nunes, rafael","reports":["lima, gustavo","lopes, tatiane"],"extras":[{"label":"Mobile phone","value":"+55 11 9888-0104"}],"otherEmails":[],"missing":[],"completeness":1,"depth":2,"namesake":false,"source":"dom","below":2,"directReportCount":2}],"relationships":[{"personId":"duarte, camila","managerId":"braga, helena","type":"direct_manager"},{"personId":"nunes, rafael","managerId":"braga, helena","type":"direct_manager"},{"personId":"ferraz, aline#aline.ferraz@contoso.com","managerId":"duarte, camila","type":"direct_manager"},{"personId":"rocha, marcos vinicius","managerId":"duarte, camila","type":"direct_manager"},{"personId":"ferraz, aline","managerId":"nunes, rafael","type":"direct_manager"},{"personId":"menezes, larissa","managerId":"nunes, rafael","type":"direct_manager"},{"personId":"pacheco, diego","managerId":"nunes, rafael","type":"direct_manager"},{"personId":"tavares, bruno","managerId":"nunes, rafael","type":"direct_manager"},{"personId":"coelho, renata","managerId":"pacheco, diego","type":"direct_manager"},{"personId":"lima, gustavo","managerId":"tavares, bruno","type":"direct_manager"},{"personId":"lopes, tatiane","managerId":"tavares, bruno","type":"direct_manager"}]}</script>
+<script type="application/json" id="org-data">{"title":"Contoso","generatedAt":null,"seed":null,"stats":{"people":12,"levels":4,"relationships":11,"withEmail":12,"withPhone":12,"withLocation":12,"departments":3,"missingPeople":0,"cycles":0,"hierarchyCompleteness":1},"issues":[],"people":[{"id":"braga, helena","name":"Braga, Helena","email":"helena.braga@contoso.com","phone":"+55 11 5550-0101","phoneLabel":"Work phone","mobile":"+55 11 9888-0101","title":"Chief Technology Officer","department":"Technology","location":"Sao Paulo","company":"Contoso","managerId":null,"reports":["duarte, camila","nunes, rafael"],"extras":[],"otherEmails":[],"missing":[],"completeness":1,"depth":0,"namesake":false,"source":"dom","below":11,"directReportCount":2},{"id":"coelho, renata","name":"Coelho, Renata","email":"renata.coelho@contoso.com","phone":"+55 11 5550-0112","phoneLabel":"Work phone","mobile":"+55 11 9888-0112","title":"Site Reliability Engineer","department":"Platform","location":"Sao Paulo","company":"Contoso","managerId":"pacheco, diego","reports":[],"extras":[],"otherEmails":[],"missing":[],"completeness":1,"depth":3,"namesake":false,"source":"dom","below":0,"directReportCount":0},{"id":"duarte, camila","name":"Duarte, Camila","email":"camila.duarte@contoso.com","phone":"+55 11 5550-0103","phoneLabel":"Work phone","mobile":"+55 11 9888-0103","title":"Product Manager","department":"Product","location":"Sao Paulo","company":"Contoso","managerId":"braga, helena","reports":["ferraz, aline#aline.ferraz@contoso.com","rocha, marcos vinicius"],"extras":[],"otherEmails":[],"missing":[],"completeness":1,"depth":1,"namesake":false,"source":"dom","below":2,"directReportCount":2},{"id":"ferraz, aline","name":"Ferraz, Aline","email":"aline.ferraz.silva@contoso.com","phone":"+55 11 5550-0107","phoneLabel":"Work phone","mobile":"+55 11 9888-0107","title":"Quality Engineer","department":"Platform","location":"Sao Paulo","company":"Contoso","managerId":"nunes, rafael","reports":[],"extras":[],"otherEmails":[],"missing":[],"completeness":1,"depth":2,"namesake":true,"source":"dom","below":0,"directReportCount":0},{"id":"ferraz, aline#aline.ferraz@contoso.com","name":"Ferraz, Aline","email":"aline.ferraz@contoso.com","phone":"+55 11 5550-0108","phoneLabel":"Work phone","mobile":"+55 11 9888-0108","title":"Product Designer","department":"Product","location":"Sao Paulo","company":"Contoso","managerId":"duarte, camila","reports":[],"extras":[],"otherEmails":[],"missing":[],"completeness":1,"depth":2,"namesake":true,"source":"dom","below":0,"directReportCount":0},{"id":"lima, gustavo","name":"Lima, Gustavo","email":"gustavo.lima@contoso.com","phone":"+55 11 5550-0111","phoneLabel":"Work phone","mobile":"+55 11 9888-0111","title":"Engineering Intern","department":"Platform","location":"Sao Paulo","company":"Contoso","managerId":"tavares, bruno","reports":[],"extras":[],"otherEmails":[],"missing":[],"completeness":1,"depth":3,"namesake":false,"source":"dom","below":0,"directReportCount":0},{"id":"lopes, tatiane","name":"Lopes, Tatiane","email":"tatiane.lopes@contoso.com","phone":"+55 11 5550-0110","phoneLabel":"Work phone","mobile":"+55 11 9888-0110","title":"Junior Software Engineer","department":"Platform","location":"Sao Paulo","company":"Contoso","managerId":"tavares, bruno","reports":[],"extras":[],"otherEmails":[],"missing":[],"completeness":1,"depth":3,"namesake":false,"source":"dom","below":0,"directReportCount":0},{"id":"menezes, larissa","name":"Menezes, Larissa","email":"larissa.menezes@contoso.com","phone":"+55 11 5550-0105","phoneLabel":"Work phone","mobile":"+55 11 9888-0105","title":"Software Engineer","department":"Platform","location":"Sao Paulo","company":"Contoso","managerId":"nunes, rafael","reports":[],"extras":[],"otherEmails":[],"missing":[],"completeness":1,"depth":2,"namesake":false,"source":"dom","below":0,"directReportCount":0},{"id":"nunes, rafael","name":"Nunes, Rafael","email":"rafael.nunes@contoso.com","phone":"+55 11 5550-0102","phoneLabel":"Work phone","mobile":"+55 11 9888-0102","title":"Engineering Manager","department":"Platform","location":"Sao Paulo","company":"Contoso","managerId":"braga, helena","reports":["ferraz, aline","menezes, larissa","pacheco, diego","tavares, bruno"],"extras":[],"otherEmails":[],"missing":[],"completeness":1,"depth":1,"namesake":false,"source":"dom","below":7,"directReportCount":4},{"id":"pacheco, diego","name":"Pacheco, Diego","email":"diego.pacheco@contoso.com","phone":"+55 11 5550-0106","phoneLabel":"Work phone","mobile":"+55 11 9888-0106","title":"Data Engineer","department":"Platform","location":"Sao Paulo","company":"Contoso","managerId":"nunes, rafael","reports":["coelho, renata"],"extras":[],"otherEmails":[],"missing":[],"completeness":1,"depth":2,"namesake":false,"source":"dom","below":1,"directReportCount":1},{"id":"rocha, marcos vinicius","name":"Rocha, Marcos Vinicius","email":"marcos.rocha@contoso.com","phone":"+55 11 5550-0109","phoneLabel":"Work phone","mobile":"+55 11 9888-0109","title":"Product Analyst","department":"Product","location":"Sao Paulo","company":"Contoso","managerId":"duarte, camila","reports":[],"extras":[],"otherEmails":[],"missing":[],"completeness":1,"depth":2,"namesake":false,"source":"dom","below":0,"directReportCount":0},{"id":"tavares, bruno","name":"Tavares, Bruno","email":"bruno.tavares@contoso.com","phone":"+55 11 5550-0104","phoneLabel":"Work phone","mobile":"+55 11 9888-0104","title":"Senior Software Engineer","department":"Platform","location":"Sao Paulo","company":"Contoso","managerId":"nunes, rafael","reports":["lima, gustavo","lopes, tatiane"],"extras":[],"otherEmails":[],"missing":[],"completeness":1,"depth":2,"namesake":false,"source":"dom","below":2,"directReportCount":2}],"relationships":[{"personId":"duarte, camila","managerId":"braga, helena","type":"direct_manager"},{"personId":"nunes, rafael","managerId":"braga, helena","type":"direct_manager"},{"personId":"ferraz, aline#aline.ferraz@contoso.com","managerId":"duarte, camila","type":"direct_manager"},{"personId":"rocha, marcos vinicius","managerId":"duarte, camila","type":"direct_manager"},{"personId":"ferraz, aline","managerId":"nunes, rafael","type":"direct_manager"},{"personId":"menezes, larissa","managerId":"nunes, rafael","type":"direct_manager"},{"personId":"pacheco, diego","managerId":"nunes, rafael","type":"direct_manager"},{"personId":"tavares, bruno","managerId":"nunes, rafael","type":"direct_manager"},{"personId":"coelho, renata","managerId":"pacheco, diego","type":"direct_manager"},{"personId":"lima, gustavo","managerId":"tavares, bruno","type":"direct_manager"},{"personId":"lopes, tatiane","managerId":"tavares, bruno","type":"direct_manager"}]}</script>
 <script>
 (function () {
   var DATA = JSON.parse(document.getElementById('org-data').textContent);
@@ -206,7 +209,7 @@ svg.edges { position: absolute; left: 0; top: 0; overflow: visible; pointer-even
   var byId = {};
   people.forEach(function (p) { byId[p.id] = p; });
   var state = { view: 'map', q: '', dept: '', loc: '', missing: false, depth: 'all', collapsed: {}, selected: null, cam: { x: 48, y: 72, k: 1 } };
-  var NW = 236, NH = 86, GX = 18, GY = 64;
+  var NW = 252, NH = 112, GX = 16, GY = 52;
 
   function initials(name) {
     var parts = String(name || '?').split(/[^\p{L}\p{N}]+/u).filter(Boolean);
@@ -560,18 +563,36 @@ svg.edges { position: absolute; left: 0; top: 0; overflow: visible; pointer-even
       btn.type = 'button';
       btn.style.left = pos[id].x + 'px';
       btn.style.top = pos[id].y + 'px';
+      var manager = (p.managerId && byId[p.managerId]) ? byId[p.managerId].name : '';
       var avatar = el('div', av(p.name)); avatar.textContent = initials(p.name);
       var body = el('div', 'nb');
       var nm = el('div', 'nm'); text(nm, p.name);
-      var tt = el('div', 'tt'); text(tt, p.title || '');
-      var mt = el('div', 'mt');
-      var bits = [];
-      if (p.location) bits.push(p.location);
-      else if (p.department) bits.push(p.department);
-      bits.push((p.directReportCount || 0) + ' reports');
-      if (p.namesake && p.email) bits.push(p.email.split('@')[0]);
-      mt.textContent = bits.join(' \u00b7 ');
-      body.appendChild(nm); body.appendChild(tt); body.appendChild(mt);
+      body.appendChild(nm);
+      var role = [];
+      if (p.title) role.push(p.title);
+      if (p.department) role.push(p.department);
+      if (role.length) {
+        var tt = el('div', 'tt'); text(tt, role.join(' \u00b7 '));
+        body.appendChild(tt);
+      }
+      if (p.email) {
+        var em = el('div', 'em'); text(em, p.email);
+        body.appendChild(em);
+      }
+      var contact = [];
+      if (p.phone) contact.push(p.phone);
+      else if (p.mobile) contact.push(p.mobile);
+      if (p.location) contact.push(p.location);
+      contact.push((p.directReportCount || 0) + ' reports');
+      var mt = el('div', 'mt'); text(mt, contact.join(' \u00b7 '));
+      body.appendChild(mt);
+      if (manager) {
+        var mg = el('div', 'mg'); text(mg, 'Reports to ' + manager);
+        body.appendChild(mg);
+      }
+      var tip = [p.name, p.title, p.department, p.email, p.phone, p.location, manager].filter(Boolean);
+      tip.push((p.directReportCount || 0) + ' reports');
+      btn.title = tip.join('\n');
       btn.appendChild(avatar); btn.appendChild(body);
       btn.addEventListener('click', function (event) { event.stopPropagation(); open(id); });
       if (p.reports && p.reports.length) {

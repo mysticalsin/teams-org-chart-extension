@@ -125,7 +125,30 @@ function detectCycles(people) {
   return cycles;
 }
 
-function depthsFromRoots(people, cycleIds) {
+/**
+ * Children from the parent's own list, and children recorded only as
+ * "my manager is …". Built once so depth and counts stay linear in the
+ * size of the organisation.
+ */
+function linkIndex(people) {
+  const declared = {};
+  const linked = {};
+  for (const id of Object.keys(people)) {
+    declared[id] = [];
+    linked[id] = [];
+  }
+  for (const person of Object.values(people)) {
+    for (const id of person.directReportIds) {
+      if (people[id] && id !== person.id) declared[person.id].push(id);
+    }
+    if (person.managerId && people[person.managerId] && person.managerId !== person.id) {
+      linked[person.managerId].push(person.id);
+    }
+  }
+  return { declared, linked };
+}
+
+function depthsFromRoots(people, cycleIds, links) {
   const depth = {};
   const incoming = new Set();
   for (const person of Object.values(people)) {
@@ -134,17 +157,18 @@ function depthsFromRoots(people, cycleIds) {
   const roots = Object.keys(people).filter((id) => !incoming.has(id) && !cycleIds.has(id));
   const queue = roots.map((id) => ({ id, d: 0 }));
   const seen = new Set();
-  while (queue.length) {
-    const { id, d } = queue.shift();
+  let head = 0;
+  while (head < queue.length) {
+    const { id, d } = queue[head++];
     if (seen.has(id) || cycleIds.has(id)) continue;
     seen.add(id);
     depth[id] = d;
-    for (const child of people[id].directReportIds) {
-      if (people[child] && !seen.has(child)) queue.push({ id: child, d: d + 1 });
+    for (const child of links.declared[id] || []) {
+      if (!seen.has(child)) queue.push({ id: child, d: d + 1 });
     }
     // Also follow relationships that were recorded only on the child.
-    for (const other of Object.values(people)) {
-      if (other.managerId === id && !seen.has(other.id)) queue.push({ id: other.id, d: d + 1 });
+    for (const child of links.linked[id] || []) {
+      if (!seen.has(child)) queue.push({ id: child, d: d + 1 });
     }
   }
   return depth;
@@ -198,8 +222,9 @@ export function buildOrgGraph(graph) {
     });
   }
 
+  const links = linkIndex(people);
   for (const person of Object.values(people)) {
-    const fromLinks = relationships.filter((r) => r.managerId === person.id).map((r) => r.personId).sort();
+    const fromLinks = [...links.linked[person.id]].sort();
     const declared = person.directReportIds.filter((id) => people[id]).sort();
     if (fromLinks.join('\n') !== declared.join('\n')) {
       issues.push({
@@ -218,11 +243,11 @@ export function buildOrgGraph(graph) {
   const cycleIds = new Set(cycles.flat());
   for (const ids of cycles) issues.push({ type: 'cycle', ids });
 
-  const depth = depthsFromRoots(people, cycleIds);
+  const depth = depthsFromRoots(people, cycleIds, links);
   const evidence = [];
   for (const person of Object.values(people)) {
     person.hierarchyDepth = Object.prototype.hasOwnProperty.call(depth, person.id) ? depth[person.id] : null;
-    person.directReportCount = relationships.filter((r) => r.managerId === person.id).length;
+    person.directReportCount = links.linked[person.id].length;
     person.missingFields = missingLabels(person);
     person.completenessScore = completeness(person);
     for (const [key, label] of PROFILE_FIELDS) {

@@ -154,7 +154,10 @@ const PEOPLE_COLUMNS = [
   ['completeness', (p) => p.completenessScore == null ? null : String(Math.round(p.completenessScore * 100) / 100)],
   ['missing_fields', (p) => p.missingFields?.length ? p.missingFields.join(', ') : null],
   ['extra_fields', (p) => {
-    const extra = Object.entries(p.extras ?? {}).sort(([a], [b]) => textOrder(a, b));
+    const mobile = p.mobilePhone;
+    const extra = Object.entries(p.extras ?? {})
+      .filter(([label, value]) => !(mobile && value === mobile && /mobile|celular|portable|\bcell\b|m[oó]vil|handy/i.test(label)))
+      .sort(([a], [b]) => textOrder(a, b));
     return extra.length ? extra.map(([label, value]) => `${label}=${value}`).join(' | ') : null;
   }],
   ['source', (p) => p.source],

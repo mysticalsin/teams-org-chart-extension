@@ -94,8 +94,9 @@ const FOCUS_IN_PAGE = (arg) => {
  * The person in focus only exists on the Organização tab. Where Teams opens
  * the new profile on another tab ("Overview"), that section never came back
  * on its own and every switch ran to the ceiling: 8 of 8 in a real crawl. So
- * the card leaving the org tab also counts as "the profile changed"; we then
- * open the tab again and confirm by the name in focus.
+ * the card leaving the org tab also counts as "the profile changed". The
+ * heading confirms it is a different person. Organization is opened only when
+ * the heading cannot confirm, because opening it now would throw away Overview.
  */
 export async function waitForFocusChange(page, previous, timeoutMs = 12_000, L = LEGACY) {
   const deadline = Date.now() + timeoutMs;
@@ -134,6 +135,14 @@ export async function waitForFocusChange(page, previous, timeoutMs = 12_000, L =
 
   if (outcome === 'changed') return true;
   if (outcome !== 'other-tab') return false;
+
+  // The card opened on Overview. The heading says who it is, so the person
+  // can be confirmed without clicking Organization — that click used to
+  // discard the tab the profile fields are on, and the crawl clicked it again
+  // a moment later. If the heading is missing or still the previous person,
+  // open Organization and confirm there, as before.
+  const title = await page.evaluate(cardTitle).catch(() => null);
+  if (title && previous && !isSamePerson(title, previous)) return true;
 
   await ensureOrgTab(page, L);
   const remaining = Math.max(1000, deadline - Date.now());
@@ -190,6 +199,65 @@ export function adaptivePace({ floor = 3000, ceiling = 12_000, factor = 4, minSa
 }
 
 /** Is the Organização tab open? If not, open it and wait for the panel to appear. */
+/**
+ * Which profile tab is on screen. Runs inside the page.
+ * 'org' | 'content' | 'present' | 'missing'.
+ */
+function tabState(labels) {
+  const L = labels || {};
+  const pat = (key, dflt) => {
+    const list = Array.isArray(L[key]) ? L[key].filter((x) => typeof x === 'string' && x) : [];
+    return new RegExp(list.length ? list.map((x) => '(?:' + x + ')').join('|') : dflt, 'i');
+  };
+  const ORG = pat('orgTab', 'organiza');
+  const CHAT = pat('chatTabs', 'chat|arquivo|file|mensagem|message');
+  const visible = (el) => {
+    const r = el.getBoundingClientRect();
+    return r.width > 2 && r.height > 2;
+  };
+  let sawOrg = false;
+  let orgSelected = false;
+  let contentSelected = false;
+  for (const tab of document.querySelectorAll('[role="tab"]')) {
+    if (!visible(tab)) continue;
+    const text = tab.textContent || '';
+    const selected = tab.getAttribute('aria-selected') === 'true';
+    if (ORG.test(text)) {
+      sawOrg = true;
+      if (selected) orgSelected = true;
+    } else if (selected && !CHAT.test(text)) {
+      contentSelected = true;
+    }
+  }
+  if (!sawOrg) return 'missing';
+  if (orgSelected) return 'org';
+  if (contentSelected) return 'content';
+  return 'present';
+}
+
+function cardTitle() {
+  const card = document.querySelector('[role="dialog"][open], dialog[open], [role="dialog"]');
+  const heading = card && card.querySelector('h1');
+  return ((heading && heading.textContent) || '').replace(/\s+/g, ' ').trim() || null;
+}
+
+/** null when this driver does not run the probe (the unit-test fakes). */
+async function readTabState(page, L) {
+  const value = await page.evaluate(tabState, { orgTab: L.src?.orgTab, chatTabs: L.src?.chatTabs }).catch(() => null);
+  return value === 'org' || value === 'content' || value === 'present' || value === 'missing' ? value : null;
+}
+
+/**
+ * The profile card is open when its org tab exists. Selecting that tab is a
+ * separate click, paid once later, when the reporting list is actually read.
+ * A driver that cannot answer the probe still selects the tab, as before.
+ */
+async function cardConfirmed(page, L) {
+  const where = await readTabState(page, L);
+  if (where == null) return ensureOrgTab(page, L);
+  return where !== 'missing';
+}
+
 async function ensureOrgTab(page, L = LEGACY) {
   // A hidden tab of a stale view does not count: clicking it opens nothing.
   const tab = page.locator('[role="tab"]').filter({ hasText: L.rx.orgTab, visible: true }).first();
@@ -1672,6 +1740,27 @@ export async function crawlOrgDom({
   async function visit(depth, descend = true, origin = undefined, trail = [], openedBy = undefined) {
     if (shouldStop() || isFull()) return;
 
+    // The card opens on Overview. Read that and Contact first, then open
+    // Organization once for the reporting list. Doing it the other way around
+    // clicks Organization, leaves it for the profile tabs, and clicks it again.
+    const where = await readTabState(page, L);
+    let prefetched;
+    if (where === 'content') {
+      const clickedKey = openedBy?.name ? keyOf(openedBy.name) : null;
+      if (!(clickedKey && wasReadBefore(graph, visited, clickedKey))) {
+        const expectedName = openedBy?.name || (await page.evaluate(cardTitle).catch(() => null));
+        prefetched = await timed('details', () =>
+          collectVerified({
+            collect: () => collectDetails(page, step, false, expectedName, L).catch(() => undefined),
+            expectedName,
+            escalate: () => escalateClicks(page, step),
+            step,
+          }),
+        );
+      }
+    }
+    if (where !== 'org') await ensureOrgTab(page, L);
+
     // Before reading: open what the interface collapsed, otherwise the reading lies.
     await timed('lists', () => expandLists(page, step, L));
 
@@ -1681,6 +1770,10 @@ export async function crawlOrgDom({
     if (!reading?.focus && depth === 0) {
       step('panel without a person in focus; opening the card once more');
       if (await openProfileCard(page, config, step, cardState)) {
+        // The first read may have been a card the chat then wiped. Drop it
+        // and read the card that stayed, from the org panel.
+        prefetched = undefined;
+        await ensureOrgTab(page, L);
         await timed('lists', () => expandLists(page, step, L));
         reading = await readOrgPanelAll(page, L, step);
       }
@@ -1731,6 +1824,8 @@ export async function crawlOrgDom({
     let details;
     if (alreadyRead) {
       step(`   ${reading.focus.name} was already read in a previous crawl; I did not reopen the tabs`);
+    } else if (prefetched) {
+      details = prefetched;
     } else {
       // Is the card left on screen really this person's? When the click fails,
       // the previous card stays open and everything on it (e-mail, phone, area)
@@ -1961,7 +2056,9 @@ export async function crawlOrgDom({
       }
 
       // Switching profile usually resets the tab to "Visao geral".
-      if (await ensureOrgTab(page, L)) {
+      // Confirm the card, but do not select Organization yet: visit reads
+      // Overview and Contact first, then opens Organization once.
+      if (await cardConfirmed(page, L)) {
         // The origin only follows the direct reports: it is the one edge this
         // panel states without ambiguity, and therefore the only one we know
         // how to correct.

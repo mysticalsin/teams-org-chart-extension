@@ -12,16 +12,24 @@ const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (ch) => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
 }[ch]));
 
-function countBelow(id, people, path) {
-  if (path.has(id)) return 0;
-  path.add(id);
-  let total = 0;
-  for (const child of people[id].directReportIds) {
-    if (!people[child]) continue;
-    total += 1 + countBelow(child, people, path);
-  }
-  path.delete(id);
-  return total;
+const MOBILE_LABEL = /mobile|celular|portable|\bcell\b|m[oó]vil|handy/i;
+
+/** One walk. A chain of a thousand people must not rescan itself a thousand times. */
+function belowCounts(reportsOf) {
+  const memo = {};
+  const visiting = new Set();
+  const walk = (id) => {
+    if (Object.prototype.hasOwnProperty.call(memo, id)) return memo[id];
+    if (visiting.has(id)) return 0;
+    visiting.add(id);
+    let total = 0;
+    for (const child of reportsOf[id] || []) total += 1 + walk(child);
+    visiting.delete(id);
+    memo[id] = total;
+    return total;
+  };
+  for (const id of Object.keys(reportsOf)) walk(id);
+  return memo;
 }
 
 function textOrder(a, b) {
@@ -34,6 +42,14 @@ function textOrder(a, b) {
 
 function modelOf(graph, options) {
   const org = buildOrgGraph(graph);
+  // The same manager links the workbook writes. A parent's own list can
+  // disagree after a namesake is split; the chart follows the relationship.
+  const reportsOf = {};
+  for (const id of Object.keys(org.people)) reportsOf[id] = [];
+  for (const rel of org.relationships) {
+    if (reportsOf[rel.managerId]) reportsOf[rel.managerId].push(rel.personId);
+  }
+  const below = belowCounts(reportsOf);
   const people = Object.values(org.people).map((person) => ({
     id: person.id,
     name: person.fullName || person.email || person.id,
@@ -46,15 +62,17 @@ function modelOf(graph, options) {
     location: person.office,
     company: person.company,
     managerId: person.managerId && org.people[person.managerId] ? person.managerId : null,
-    reports: person.directReportIds.filter((id) => org.people[id]),
-    extras: Object.entries(person.extras).map(([label, value]) => ({ label, value })),
+    reports: reportsOf[person.id].filter((id) => org.people[id]),
+    extras: Object.entries(person.extras)
+      .filter(([label, value]) => !(person.mobilePhone && value === person.mobilePhone && MOBILE_LABEL.test(label)))
+      .map(([label, value]) => ({ label, value })),
     otherEmails: person.otherEmails,
     missing: person.missingFields,
     completeness: person.completenessScore,
     depth: person.hierarchyDepth,
     namesake: person.namesake,
     source: person.source,
-    below: countBelow(person.id, org.people, new Set()),
+    below: below[person.id] || 0,
     directReportCount: person.directReportCount,
   }));
   const byId = Object.fromEntries(people.map((person) => [person.id, person]));
@@ -113,7 +131,7 @@ const CSS = `
   --av-ink: #3C362C;
   --shadow-1: 0 1px 2px rgba(23,20,15,.05), 0 8px 24px rgba(23,20,15,.05);
   --shadow-2: 0 20px 60px rgba(23,20,15,.20);
-  --nw: 236px; --nh: 86px; --r: 14px;
+  --nw: 252px; --nh: 112px; --r: 14px;
   color-scheme: light;
 }
 :root[data-theme="dark"] {
@@ -223,17 +241,20 @@ svg.edges { position: absolute; left: 0; top: 0; overflow: visible; pointer-even
 .edge { fill: none; stroke: var(--line-2); stroke-width: 1.5; }
 .edge.on { stroke: var(--accent); stroke-width: 2; }
 .node {
-  position: absolute; width: var(--nw); height: var(--nh); padding: 10px 12px;
-  display: flex; gap: 10px; text-align: left; background: var(--surface);
+  position: absolute; width: var(--nw); height: var(--nh); padding: 8px 10px;
+  display: flex; gap: 8px; text-align: left; background: var(--surface);
   border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow-1);
 }
 .node:hover { border-color: var(--ink-3); }
 .node.sel { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-tint), var(--shadow-1); }
 .node.anc { border-color: var(--accent-line); }
 .node.dim { opacity: .38; }
-.node .nb { min-width: 0; flex: 1; display: flex; flex-direction: column; }
-.node .tt { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.node .mt { margin-top: auto; font: 500 10.5px/1 var(--font-mono); color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.node .nb { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 1px; }
+.node .nm { font-size: 13px; line-height: 1.2; font-weight: 650; }
+.node .tt { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 11.5px; line-height: 1.25; }
+.node .em { font-size: 11px; line-height: 1.25; color: var(--accent); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.node .mt { margin-top: 1px; font: 500 10.5px/1.25 var(--font-mono); color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.node .mg { font-size: 10.5px; line-height: 1.25; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tg {
   position: absolute; right: -11px; top: 50%; transform: translateY(-50%);
   min-width: 22px; height: 22px; border-radius: 11px; border: 1px solid var(--line-2);
@@ -272,7 +293,7 @@ const CLIENT = `
   var byId = {};
   people.forEach(function (p) { byId[p.id] = p; });
   var state = { view: 'map', q: '', dept: '', loc: '', missing: false, depth: 'all', collapsed: {}, selected: null, cam: { x: 48, y: 72, k: 1 } };
-  var NW = 236, NH = 86, GX = 18, GY = 64;
+  var NW = 252, NH = 112, GX = 16, GY = 52;
 
   function initials(name) {
     var parts = String(name || '?').split(/[^\\p{L}\\p{N}]+/u).filter(Boolean);
@@ -626,18 +647,36 @@ const CLIENT = `
       btn.type = 'button';
       btn.style.left = pos[id].x + 'px';
       btn.style.top = pos[id].y + 'px';
+      var manager = (p.managerId && byId[p.managerId]) ? byId[p.managerId].name : '';
       var avatar = el('div', av(p.name)); avatar.textContent = initials(p.name);
       var body = el('div', 'nb');
       var nm = el('div', 'nm'); text(nm, p.name);
-      var tt = el('div', 'tt'); text(tt, p.title || '');
-      var mt = el('div', 'mt');
-      var bits = [];
-      if (p.location) bits.push(p.location);
-      else if (p.department) bits.push(p.department);
-      bits.push((p.directReportCount || 0) + ' reports');
-      if (p.namesake && p.email) bits.push(p.email.split('@')[0]);
-      mt.textContent = bits.join(' \\u00b7 ');
-      body.appendChild(nm); body.appendChild(tt); body.appendChild(mt);
+      body.appendChild(nm);
+      var role = [];
+      if (p.title) role.push(p.title);
+      if (p.department) role.push(p.department);
+      if (role.length) {
+        var tt = el('div', 'tt'); text(tt, role.join(' \\u00b7 '));
+        body.appendChild(tt);
+      }
+      if (p.email) {
+        var em = el('div', 'em'); text(em, p.email);
+        body.appendChild(em);
+      }
+      var contact = [];
+      if (p.phone) contact.push(p.phone);
+      else if (p.mobile) contact.push(p.mobile);
+      if (p.location) contact.push(p.location);
+      contact.push((p.directReportCount || 0) + ' reports');
+      var mt = el('div', 'mt'); text(mt, contact.join(' \\u00b7 '));
+      body.appendChild(mt);
+      if (manager) {
+        var mg = el('div', 'mg'); text(mg, 'Reports to ' + manager);
+        body.appendChild(mg);
+      }
+      var tip = [p.name, p.title, p.department, p.email, p.phone, p.location, manager].filter(Boolean);
+      tip.push((p.directReportCount || 0) + ' reports');
+      btn.title = tip.join('\\n');
       btn.appendChild(avatar); btn.appendChild(body);
       btn.addEventListener('click', function (event) { event.stopPropagation(); open(id); });
       if (p.reports && p.reports.length) {
@@ -806,7 +845,7 @@ try {
       <h1>${esc(model.title)}</h1>
       <div class="sub">${model.people.length} people${when}</div>
     </div>
-    <input class="search" id="q" type="search" placeholder="Search name, title, email, department, location" aria-label="Search people">
+    <input class="search" id="q" type="search" placeholder="Search name, email, phone, title, department, location" aria-label="Search people">
   </header>
   <div id="view"></div>
 </div>
