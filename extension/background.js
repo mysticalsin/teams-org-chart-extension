@@ -32,16 +32,32 @@ chrome.runtime.onConnect.addListener((port) => {
   if (port.name !== 'crawl') return;
   let target;
   port.onMessage.addListener((message) => {
-    if (message && typeof message === 'object') target = { tabId: message.tabId, ownerId: message.ownerId };
+    if (!message || typeof message !== 'object') return;
+    // `tabIds` (parallel tabs) lists every worker tab; `tabId` is the single-tab form.
+    // `windowIds` are the extra windows the crawl opened. Each message replaces the last.
+    const tabIds = Array.isArray(message.tabIds) ? message.tabIds : message.tabId !== undefined ? [message.tabId] : [];
+    target = {
+      tabIds: tabIds.filter((id) => id !== undefined),
+      windowIds: Array.isArray(message.windowIds) ? message.windowIds : [],
+      ownerId: message.ownerId,
+    };
   });
   port.onDisconnect.addListener(async () => {
     if (!target) return;
-    if (target.tabId !== undefined) {
+    for (const tabId of target.tabIds) {
       // Not attached (normal end of a crawl, or the user cancelled the bar): nothing to do.
       try {
-        await chrome.debugger.detach({ tabId: target.tabId });
+        await chrome.debugger.detach({ tabId });
       } catch {
         // ignored on purpose
+      }
+    }
+    // The page that opened them is gone, and with it the crawl: nobody else closes them.
+    for (const windowId of target.windowIds) {
+      try {
+        await chrome.windows.remove(windowId);
+      } catch {
+        // already closed by the user
       }
     }
     try {

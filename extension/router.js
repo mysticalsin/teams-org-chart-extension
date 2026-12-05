@@ -19,6 +19,7 @@ import { formatProgress, resolveScope } from './core/crawler-core.js';
 import { normalizeEmail } from './core/extract.js';
 import { toCsv } from './core/csv.js';
 import { bindStore } from './core/store.js';
+import { runParallelCrawl } from './core/parallel.js';
 
 /** Bodies larger than this are refused: nothing the screen sends comes close. */
 const MAX_BODY = 1_000_000;
@@ -30,6 +31,11 @@ export const LOCK_REFRESH_MS = 5000;
 export const LOCK_STALE_MS = 30_000;
 /** A Stop pressed in a view that does not own the lock (see /api/stop). */
 export const STOP_KEY = 'stop-request';
+
+/** Parallel tabs (DESIGN section 10): how many Teams tabs may crawl at once. */
+export const MAX_TABS = 4;
+/** An extra Teams window gets this long to show a signed-in Teams before it is dropped. */
+export const WORKER_LOGIN_MS = 60_000;
 
 const JSON_HEADERS = { 'Content-Type': 'application/json; charset=utf-8' };
 const reply = (status, body) => ({ status, headers: { ...JSON_HEADERS }, body: JSON.stringify(body) });
@@ -54,6 +60,85 @@ export function parseBody(raw) {
 }
 
 /**
+ * Splits the screen into `count` equal cells (one column for one window, two columns
+ * from two on) so that the worker windows sit side by side and none covers another:
+ * Chrome throttles a tab that is hidden behind another window.
+ * @param {number} count
+ * @param {{ availWidth: number, availHeight: number, availLeft?: number, availTop?: number }} screen
+ * @returns {{ left: number, top: number, width: number, height: number }[]}
+ */
+export function tileWindows(count, screen) {
+  const cols = count <= 1 ? 1 : 2;
+  const rows = Math.ceil(count / cols);
+  const width = Math.floor(screen.availWidth / cols);
+  const height = Math.floor(screen.availHeight / rows);
+  return Array.from({ length: count }, (_, i) => ({
+    left: (screen.availLeft ?? 0) + (i % cols) * width,
+    top: (screen.availTop ?? 0) + Math.floor(i / cols) * height,
+    width,
+    height,
+  }));
+}
+
+/** Below this much free screen beside the host window, the workers use the whole screen instead. */
+const MIN_FREE_PX = 480;
+
+/**
+ * Where the worker windows may go: the larger free side next to the windows we know
+ * (the one hosting the panel, the one with the user's Teams tab), so they never cover
+ * the panel and its Stop button. `screen.avail*` is only a hint (it is wrong in headless,
+ * in a side panel and across monitors), which is why it is never trusted alone: the
+ * window creation retries without bounds if Chrome refuses them (createWorkerWindow).
+ * Under MIN_FREE_PX of free width, or with no known bounds, the whole screen is used.
+ * @param {{ availWidth: number, availHeight: number, availLeft?: number, availTop?: number }} screen
+ * @param {{ left?: number, top?: number, width?: number, height?: number }[]} windows
+ * @returns {{ area: object, beside: boolean }}
+ */
+export function freeArea(screen, windows) {
+  const whole = { area: { availLeft: screen.availLeft ?? 0, availTop: screen.availTop ?? 0, availWidth: screen.availWidth, availHeight: screen.availHeight }, beside: false };
+  const known = windows.filter((w) => Number.isFinite(w?.left) && Number.isFinite(w?.width));
+  if (!known.length) return whole;
+  const L = whole.area.availLeft;
+  const R = L + screen.availWidth;
+  const usedLeft = Math.min(...known.map((w) => w.left));
+  const usedRight = Math.max(...known.map((w) => w.left + w.width));
+  const leftFree = usedLeft - L;
+  const rightFree = R - usedRight;
+  if (Math.max(leftFree, rightFree) < MIN_FREE_PX) return whole;
+  return rightFree >= leftFree
+    ? { area: { ...whole.area, availLeft: usedRight, availWidth: rightFree }, beside: true }
+    : { area: { ...whole.area, availLeft: L, availWidth: leftFree }, beside: true };
+}
+
+/**
+ * chrome.windows.create for a worker: unfocused, on the Teams URL, in `cell`. Chrome
+ * refuses bounds it thinks are off-screen ("Bounds must be at least 50% within visible
+ * screen space"), so that error alone is retried: width/height only, then no bounds.
+ */
+export async function createWorkerWindow(chromeApi, url, cell) {
+  const attempts = [{ url, focused: false, ...cell }, { url, focused: false, width: cell.width, height: cell.height }, { url, focused: false }];
+  let last;
+  for (const props of attempts) {
+    try {
+      return await chromeApi.windows.create(props);
+    } catch (error) {
+      last = error;
+      if (!/bounds/i.test(String(error?.message))) throw error;
+    }
+  }
+  throw last;
+}
+
+/** Prefixes what a worker reports with its tab, so the log says who did what. */
+function tagEvent(event, label) {
+  if (event.type === 'step') return { ...event, message: `${label}: ${String(event.message).trimStart()}` };
+  if ((event.type === 'visit' || event.type === 'found') && event.label !== undefined) {
+    return { ...event, label: `${label}: ${event.label}` };
+  }
+  return event;
+}
+
+/**
  * @param {object} deps
  * @param {object} deps.chromeApi          chrome (storage.session, tabs, windows, permissions)
  * @param {object} deps.store              createStore() instance
@@ -65,6 +150,7 @@ export function parseBody(raw) {
  * @param {string}  [deps.platform]
  * @param {() => string} [deps.newId]
  * @param {() => number} [deps.now]
+ * @param {() => object} [deps.getScreen]    screen.avail* of the app page, for tiling worker windows
  * @param {Function} [deps.setIntervalFn]    heartbeat timer; replaceable for tests
  * @param {Function} [deps.clearIntervalFn]
  */
@@ -80,6 +166,7 @@ export function createRouter(deps) {
     platform = 'unknown',
     newId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`,
     now = () => Date.now(),
+    getScreen = () => globalThis.screen ?? { availWidth: 1280, availHeight: 800 },
     setIntervalFn = (fn, ms) => setInterval(fn, ms),
     clearIntervalFn = (timer) => clearInterval(timer),
   } = deps;
@@ -260,11 +347,162 @@ export function createRouter(deps) {
     return company;
   }
 
+  /* --- parallel tabs (DESIGN section 10) --- */
+
+  /**
+   * The workers for a parallel crawl: the Teams tab we already have, plus one small
+   * unfocused window per extra tab. A window that fails to open or never shows a
+   * signed-in Teams is dropped (one log line) and the crawl goes on with the rest.
+   * Everything opened is pushed to `extras` at once, so the crawl's finally closes it
+   * whatever happens next, and the port tells the service worker, which does the same
+   * if the panel is closed.
+   */
+  async function openWorkers({ tabs, tab, page, config, trusted, extras, port, ownerId }) {
+    const first = { id: 1, label: 'tab 1', page, tabId: tab.id };
+    const tell = () => {
+      try {
+        port?.postMessage({
+          tabIds: [first.tabId, ...extras.map((e) => e.tabId)],
+          windowIds: extras.map((e) => e.windowId),
+          ownerId,
+        });
+      } catch {
+        // the port is gone: the page is closing anyway
+      }
+    };
+    if (trusted) await Promise.resolve(page.driver?.focusEmulation?.()).catch(() => {});
+    tell();
+
+    // Windows we know the bounds of: the one hosting this page and the one with the Teams tab.
+    const known = [];
+    for (const get of [() => chromeApi.windows?.getCurrent?.(), () => (tab.windowId !== undefined ? chromeApi.windows?.get?.(tab.windowId) : undefined)]) {
+      try {
+        const w = await get();
+        if (w) known.push(w);
+      } catch {
+        // bounds are a hint only
+      }
+    }
+    const { area, beside } = freeArea(getScreen(), known);
+    const cells = tileWindows(tabs - 1, area);
+    if (!beside) {
+      broadcast({
+        type: 'log',
+        message:
+          `Not enough free screen beside your Chrome window (about ${MIN_FREE_PX} px): the extra Teams windows are placed over the screen ` +
+          'and may cover other windows, including this panel. Press Stop here from the toolbar if you cannot reach it.',
+      });
+    }
+    broadcast({
+      type: 'log',
+      message: `Opening ${tabs - 1} extra Teams window(s) for parallel crawling. Leave them uncovered while the crawl runs.`,
+    });
+
+    /** What the tab looked like when we gave up, so a drop explains itself. */
+    const describeTab = async (extra) => {
+      const parts = [];
+      try {
+        const t = await chromeApi.tabs.get(extra.tabId);
+        parts.push(`tab status ${t.status}, url ${t.url ?? 'unknown'}`);
+      } catch (error) {
+        parts.push(`tab unreadable: ${error.message}`);
+      }
+      try {
+        const p = await Promise.race([
+          extra.page.evaluate(() => ({ ready: document.readyState, visible: document.visibilityState, body: document.body?.children.length ?? 0, bar: Boolean(document.querySelector('[data-tid="app-bar"]')) })),
+          new Promise((resolve) => setTimeout(() => resolve(undefined), 3000)),
+        ]);
+        if (p) parts.push(`page ${p.ready}, ${p.visible}, ${p.body} body children, app bar ${p.bar ? 'present' : 'absent'}`);
+      } catch (error) {
+        parts.push(`page unreadable: ${error.message}`);
+      }
+      return parts.join('; ');
+    };
+
+    const drop = async (extra, reason) => {
+      broadcast({ type: 'log', message: `${extra.label} dropped: ${reason}. The crawl goes on with the other tabs.` });
+      const at = extras.indexOf(extra);
+      if (at >= 0) extras.splice(at, 1);
+      await Promise.resolve(extra.page?.driver?.detach?.()).catch(() => {});
+      await Promise.resolve(chromeApi.windows?.remove?.(extra.windowId)).catch(() => {});
+      tell();
+    };
+
+    const started = await Promise.all(
+      cells.map(async (cell, i) => {
+        const label = `tab ${i + 2}`;
+        let win;
+        try {
+          win = await createWorkerWindow(chromeApi, config.teamsUrl, cell);
+        } catch (error) {
+          broadcast({ type: 'log', message: `${label} dropped: could not open a window (${error.message}). The crawl goes on with the other tabs.` });
+          return undefined;
+        }
+        const extra = { id: i + 2, label, windowId: win.id, tabId: win.tabs?.[0]?.id };
+        // Pushed before anything can fail: finally closes whatever is in here.
+        extras.push(extra);
+        try {
+          extra.tabId ??= (await chromeApi.tabs.query({ windowId: win.id }))?.[0]?.id;
+          extra.page = createPage(extra.tabId, {
+            chromeApi,
+            platform,
+            log: (message) => broadcast({ type: 'step', message: `${label}: ${message}` }),
+          });
+          extra.page.driver?.setTrustedAvailable?.(trusted);
+          if (trusted) await Promise.resolve(extra.page.driver?.focusEmulation?.()).catch(() => {});
+          tell();
+          const ready = await waitForLogin(extra.page, config, { timeoutMs: WORKER_LOGIN_MS, onStep: () => {} });
+          if (!ready) {
+            await drop(extra, `Teams never became ready in its window within 60 s (${await describeTab(extra)})`);
+            return undefined;
+          }
+        } catch (error) {
+          await drop(extra, `it never became ready (${error.message})`);
+          return undefined;
+        }
+        return { id: extra.id, label, page: extra.page, tabId: extra.tabId, windowId: extra.windowId };
+      }),
+    );
+    return [first, ...started.filter(Boolean).sort((a, b) => a.id - b.id)];
+  }
+
+  /** The crawl with several workers: the scheduler decides who reads whom, crawlOrgDom reads one person at a time. */
+  function crawlParallel({ workers, config, seedEmail, scope, full }) {
+    const crawlStartedAt = Date.now();
+    return runParallelCrawl({
+      graph: state.graph,
+      seedEmail,
+      maxDepth: scope.maxDepth,
+      maxPeople: scope.maxPeople,
+      workers,
+      shouldStop: () => state.stop,
+      onProgress: broadcast,
+      crawlTask: (worker, task) =>
+        crawlOrgDom({
+          page: worker.page,
+          config,
+          graph: state.graph,
+          seedEmail: task.seedEmail,
+          maxDepth: task.maxDepth,
+          maxPeople: task.maxPeople,
+          // Only the seed reads its managers: the same as the single-tab crawl does.
+          full: Boolean(full) && task.isSeed,
+          shouldStop: task.shouldStop,
+          // One start time for every task: a name another worker already read in
+          // this crawl must be reopened (namesake check), not skipped as old.
+          crawlStartedAt,
+          onProgress: (event) => broadcast(tagEvent(event, worker.label)),
+        }),
+    });
+  }
+
   /* --- the crawl --- */
 
-  async function runCrawl({ seedEmail, scope, fresh, full, slug, stopHeartbeat }) {
+  async function runCrawl({ seedEmail, scope, fresh, full, slug, stopHeartbeat, tabs = 1 }) {
     let page;
     let port;
+    // Parallel tabs: the extra windows we opened ({ windowId, tabId, page }), so finally can close them.
+    const extras = [];
     try {
       // Re-read on every crawl, so a selectors override takes effect with no reload.
       const config = await store.withCompanySelectors(await loadBaseConfig(), slug);
@@ -302,7 +540,7 @@ export function createRouter(deps) {
       page = createPage(tab.id, {
         chromeApi,
         platform,
-        log: (message) => broadcast({ type: 'step', message }),
+        log: (message) => broadcast({ type: 'step', message: tabs > 1 ? `tab 1: ${message}` : message }),
       });
 
       // The permission prompt was raised by the click that started the crawl.
@@ -344,17 +582,31 @@ export function createRouter(deps) {
 
       // Reads the rendered HTML. Network capture is no good for the hierarchy:
       // 123 responses observed, zero recognizable relations.
-      const summary = await crawlOrgDom({
-        page,
-        config,
-        graph: state.graph,
-        seedEmail,
-        maxDepth: scope.maxDepth,
-        maxPeople: scope.maxPeople,
-        full: Boolean(full),
-        shouldStop: () => state.stop,
-        onProgress: broadcast,
-      });
+      const crawlSingle = () =>
+        crawlOrgDom({
+          page,
+          config,
+          graph: state.graph,
+          seedEmail,
+          maxDepth: scope.maxDepth,
+          maxPeople: scope.maxPeople,
+          full: Boolean(full),
+          shouldStop: () => state.stop,
+          onProgress: broadcast,
+        });
+
+      // tabs = 1 is today's path, untouched. More tabs only add workers; if the extra
+      // windows all fail, the crawl is that same single call, with the full depth.
+      let summary;
+      if (tabs > 1) {
+        const workers = await openWorkers({ tabs, tab, page, config, trusted, extras, port, ownerId });
+        summary =
+          workers.length > 1
+            ? await crawlParallel({ workers, config, seedEmail, scope, full })
+            : await crawlSingle();
+      } else {
+        summary = await crawlSingle();
+      }
 
       if (summary.error) {
         broadcast({ type: 'error', message: summary.error });
@@ -362,6 +614,16 @@ export function createRouter(deps) {
       }
       for (const warning of summary.truncated ?? []) {
         broadcast({ type: 'log', message: `The UI truncated a list: "${warning}"` });
+      }
+
+      // Parallel crawls: what the scheduler could not run is said on screen, never silently.
+      if (summary.unexplored) {
+        broadcast({
+          type: 'log',
+          message:
+            `${summary.unexplored} branch(es) were left unexplored: a tab failed on them twice or the crawl ended first. ` +
+            'Running again starting from one of those people completes what was missing.',
+        });
       }
 
       // An incomplete org chart that presents itself as complete is worse than
@@ -445,11 +707,22 @@ export function createRouter(deps) {
         });
       }
 
+      if (summary.workers) {
+        const s = (ms) => `${Math.round(ms / 1000)}s`;
+        broadcast({
+          type: 'log',
+          message:
+            `Tabs: ${summary.workers.map((w) => `${w.label} ${w.tasks} people, ${s(w.busyMs)} busy`).join('; ')}. ` +
+            `Waiting for work (queue wait): ${s(summary.queueWaitMs)} added up over the tabs. ` +
+            'The breakdown above adds up the time of every tab, so it can exceed the total.',
+        });
+      }
+
       // The company card shows "how many people" without opening the whole
       // graph, so the count is saved here, at the end of the crawl.
       await store.recordCrawl(slug, { people: Object.keys(state.graph.people ?? {}).length });
 
-      broadcast({ type: 'done', ...summary });
+      broadcast({ type: 'done', total: Object.keys(state.graph.people ?? {}).length, ...summary });
     } catch (error) {
       broadcast({ type: 'error', message: error.message });
     } finally {
@@ -458,6 +731,12 @@ export function createRouter(deps) {
       // crawl is reported as over, and the yellow debugger bar must go away.
       await store.flush().catch(() => {});
       await Promise.resolve(page?.driver?.detach?.()).catch(() => {});
+      // Parallel tabs: every worker's debugger off and every window we opened closed.
+      // (The user's own Teams tab is never in `extras`.)
+      for (const extra of extras) {
+        await Promise.resolve(extra.page?.driver?.detach?.()).catch(() => {});
+        await Promise.resolve(chromeApi.windows?.remove?.(extra.windowId)).catch(() => {});
+      }
       await releaseLock().catch(() => {});
       try {
         port?.disconnect();
@@ -591,6 +870,15 @@ export function createRouter(deps) {
       const slug = await currentSlug();
       if (!slug) return reply(409, { error: 'choose or create a company before crawling' });
 
+      // Parallel tabs: absent = 1 (API compatibility). The screen always sends its setting.
+      let tabs = 1;
+      if (body.tabs !== undefined) {
+        if (!Number.isInteger(body.tabs) || body.tabs < 1 || body.tabs > MAX_TABS) {
+          return reply(400, { error: `tabs must be a whole number from 1 to ${MAX_TABS}` });
+        }
+        tabs = body.tabs;
+      }
+
       const scope = resolveScope(body.depth);
 
       state.running = true;
@@ -618,6 +906,7 @@ export function createRouter(deps) {
         fresh: Boolean(body.fresh),
         slug,
         stopHeartbeat,
+        tabs,
       });
       state.crawl = started;
       return reply(200, { ok: true });

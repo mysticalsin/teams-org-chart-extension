@@ -6,6 +6,7 @@ import { makeArea } from './fakes.js';
 async function boot(initialSession = {}) {
   const listeners = { connect: [], startup: [], installed: [] };
   const detached = [];
+  const removedWindows = [];
   const session = makeArea(initialSession);
   globalThis.chrome = {
     sidePanel: { setPanelBehavior: async () => {} },
@@ -15,6 +16,12 @@ async function boot(initialSession = {}) {
       onInstalled: { addListener: (fn) => listeners.installed.push(fn) },
       onConnect: { addListener: (fn) => listeners.connect.push(fn) },
     },
+    windows: {
+      remove: async (id) => {
+        removedWindows.push(id);
+        if (id === 666) throw new Error('No window with id: 666.');
+      },
+    },
     debugger: {
       detach: async (target) => {
         detached.push(target);
@@ -23,7 +30,7 @@ async function boot(initialSession = {}) {
     },
   };
   await import(`../background.js?${Math.random()}`);
-  return { listeners, detached, session };
+  return { listeners, detached, removedWindows, session };
 }
 
 function fakePort(name) {
@@ -85,4 +92,37 @@ test('the manifest does not ask for the "tabs" permission: host_permissions alre
   assert.ok(!manifest.permissions.includes('tabs'));
   assert.ok(manifest.host_permissions.includes('https://teams.microsoft.com/*'));
   assert.ok(manifest.host_permissions.includes('https://teams.cloud.microsoft/*'));
+});
+
+test('parallel tabs: a closed port detaches EVERY worker tab, and the latest list wins', { timeout: 10000 }, async () => {
+  const env = await boot({ 'crawl-lock': { ownerId: 'A', tabId: 5, startedAt: 1, heartbeatAt: 1 } });
+  const port = fakePort('crawl');
+  env.listeners.connect[0](port);
+  port.say({ tabIds: [5], ownerId: 'A' });
+  port.say({ tabIds: [5, 6, 99, 8], ownerId: 'A' }); // 99 throws on detach: the others still go
+  port.close();
+  await until(() => !env.session.data.has('crawl-lock'));
+  assert.deepEqual(env.detached, [{ tabId: 5 }, { tabId: 6 }, { tabId: 99 }, { tabId: 8 }]);
+  assert.equal(env.session.data.has('crawl-lock'), false);
+});
+
+test('parallel tabs: windows the crawl opened are closed with the panel, a failure is ignored', { timeout: 10000 }, async () => {
+  const env = await boot({ 'crawl-lock': { ownerId: 'A', tabId: 5 } });
+  const port = fakePort('crawl');
+  env.listeners.connect[0](port);
+  port.say({ tabIds: [5, 6, 7], windowIds: [666, 31], ownerId: 'A' });
+  port.close();
+  await until(() => !env.session.data.has('crawl-lock'));
+  assert.deepEqual(env.removedWindows, [666, 31]);
+});
+
+test('a message with tabId keeps working next to tabIds (single-tab crawl)', { timeout: 10000 }, async () => {
+  const env = await boot({ 'crawl-lock': { ownerId: 'A', tabId: 5 } });
+  const port = fakePort('crawl');
+  env.listeners.connect[0](port);
+  port.say({ tabId: 5, ownerId: 'A' });
+  port.close();
+  await until(() => !env.session.data.has('crawl-lock'));
+  assert.deepEqual(env.detached, [{ tabId: 5 }]);
+  assert.deepEqual(env.removedWindows, []);
 });

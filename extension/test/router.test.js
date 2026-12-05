@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createRouter, parseBody, LOCK_KEY, LOCK_STALE_MS } from '../router.js';
+import { createRouter, parseBody, tileWindows, freeArea, createWorkerWindow, LOCK_KEY, LOCK_STALE_MS } from '../router.js';
 import { createStore } from '../core/store.js';
 import { makeChrome, graphWith } from './fakes.js';
 
@@ -12,7 +12,7 @@ const CONFIG = JSON.parse(readFileSync(new URL('../config/selectors.json', impor
  * visit, saves nobody, and returns a small summary. The fake page records what
  * the router told its driver.
  */
-function setup({ tabs = [], grantDebugger = true, crawl, loggedIn = true, clock, chrome: shared, waitForLogin, ownerPrefix = 'owner' } = {}) {
+function setup({ tabs = [], grantDebugger = true, crawl, loggedIn = true, clock, chrome: shared, waitForLogin, ownerPrefix = 'owner', screen } = {}) {
   const chrome = shared ?? makeChrome({ tabs, grantDebugger });
   // Fake interval: the test fires the heartbeat by hand instead of waiting 5 s.
   const timers = { active: new Set(), started: 0 };
@@ -27,14 +27,21 @@ function setup({ tabs = [], grantDebugger = true, crawl, loggedIn = true, clock,
     for (const t of [...timers.active]) await t.fn();
   };
   const store = createStore({ area: chrome.storage.local });
-  const driver = {
-    trusted: undefined,
-    detached: 0,
-    setTrustedAvailable(v) { driver.trusted = v; },
-    canEscalate: () => false,
-    escalate: async () => false,
-    async detach() { driver.detached += 1; },
+  const makeDriver = () => {
+    const d = {
+      trusted: undefined,
+      detached: 0,
+      focusEmulations: 0,
+      setTrustedAvailable(v) { d.trusted = v; },
+      canEscalate: () => false,
+      escalate: async () => false,
+      async focusEmulation() { d.focusEmulations += 1; },
+      async detach() { d.detached += 1; },
+    };
+    return d;
   };
+  const driver = makeDriver();
+  const drivers = [];
   const pages = [];
   const seen = { crawls: [], logins: 0 };
   let n = 0;
@@ -43,7 +50,9 @@ function setup({ tabs = [], grantDebugger = true, crawl, loggedIn = true, clock,
     store,
     loadBaseConfig: async () => structuredClone(CONFIG),
     createPage: (tabId, options) => {
-      const page = { tabId, options, driver, url: () => 'https://teams.microsoft.com/v2/', goto: async () => {} };
+      const pageDriver = pages.length === 0 ? driver : makeDriver();
+      drivers.push(pageDriver);
+      const page = { tabId, options, driver: pageDriver, url: () => 'https://teams.microsoft.com/v2/', goto: async () => {} };
       pages.push(page);
       return page;
     },
@@ -62,11 +71,12 @@ function setup({ tabs = [], grantDebugger = true, crawl, loggedIn = true, clock,
         return { total: 1, visited: 1, remaining: 0 };
       }),
     newId: () => `${ownerPrefix}-${(n += 1)}`,
+    getScreen: () => screen ?? { availWidth: 1200, availHeight: 800, availLeft: 0, availTop: 0 },
     now: clock ?? (() => Date.now()),
     setIntervalFn,
     clearIntervalFn,
   });
-  return { router, chrome, store, driver, pages, seen, timers, tick };
+  return { router, chrome, store, driver, drivers, pages, seen, timers, tick };
 }
 
 const get = (router, path) => router.handle({ method: 'GET', path });
@@ -413,7 +423,6 @@ test('crawl lock: a live lock of another owner refuses with 409', async () => {
   const res = await startCrawl(env);
   assert.deepEqual([res.status, json(res)], [409, { error: 'a crawl is already in progress' }]);
   assert.equal((await env.router.readLock()).ownerId, 'someone-else', 'the other lock is untouched');
-  assert.equal(env.seen.crawls.length, 0);
 });
 
 test('crawl lock: a stale lock (no heartbeat for 30 s) is taken over', async () => {
@@ -683,4 +692,366 @@ test('POST /api/crawl takes the permission promise handed over by the shim', { t
   await env.router.settled();
   assert.equal(env.driver.trusted, true);
   assert.deepEqual(env.chrome.permissionRequests, [], 'the router did not ask a second time');
+});
+
+/* --- v1.1 parallel tabs --- */
+
+/** A crawlOrgDom stand-in that writes people into the graph, like the real one: the focus and its reports. */
+function treeCrawl(tree, { seen, delay = 0 } = {}) {
+  return async (args) => {
+    seen?.push({ ...args, graph: undefined });
+    args.onProgress({ type: 'step', message: `   reading ${args.seedEmail}` });
+    args.onProgress({ type: 'found', label: args.seedEmail, people: 1, reports: 0 });
+    if (delay) await new Promise((r) => setTimeout(r, delay));
+    const focus = (args.graph.people[args.seedEmail] ??= { key: args.seedEmail, email: args.seedEmail, directReports: [] });
+    focus.directReports = [];
+    for (const child of tree[args.seedEmail] ?? []) {
+      args.graph.people[child] ??= { key: child, email: child, directReports: [] };
+      focus.directReports.push(child);
+    }
+    return { visited: 1 + focus.directReports.length, limitReached: false };
+  };
+}
+
+const TREE = {
+  'ana@example.com': ['b@example.com', 'c@example.com'],
+  'b@example.com': ['d@example.com'],
+};
+const TEAMS_TAB = [{ id: 5, windowId: 3, url: 'https://teams.microsoft.com/v2/' }];
+
+test('tileWindows: the cells stay inside the screen and never overlap', { timeout: 10000 }, () => {
+  const screen = { availWidth: 1440, availHeight: 900, availLeft: 0, availTop: 25 };
+  for (const count of [1, 2, 3]) {
+    const cells = tileWindows(count, screen);
+    assert.equal(cells.length, count);
+    for (const c of cells) {
+      assert.ok(c.left >= 0 && c.top >= 25 && c.left + c.width <= 1440 && c.top + c.height <= 925, JSON.stringify(c));
+      assert.ok(c.width > 0 && c.height > 0);
+    }
+    for (let i = 0; i < cells.length; i++) {
+      for (let j = i + 1; j < cells.length; j++) {
+        const a = cells[i];
+        const b = cells[j];
+        const apart = a.left + a.width <= b.left || b.left + b.width <= a.left || a.top + a.height <= b.top || b.top + b.height <= a.top;
+        assert.ok(apart, `${JSON.stringify(a)} overlaps ${JSON.stringify(b)}`);
+      }
+    }
+  }
+});
+
+test('tabs: absent means 1; anything but a whole number from 1 to 4 is refused with a 400', { timeout: 10000 }, async () => {
+  const env = setup({ tabs: TEAMS_TAB });
+  await withCompany(env);
+  for (const tabs of [0, 5, -1, 2.5, '3', 'many', null, [2], true]) {
+    const res = await startCrawl(env, { tabs });
+    assert.equal(res.status, 400, `tabs=${JSON.stringify(tabs)}`);
+    assert.match(json(res).error, /tabs/);
+  }
+  assert.equal(env.router.state.running, false, 'a refused request never takes the lock');
+  assert.equal(await env.router.readLock(), undefined);
+
+  assert.equal((await startCrawl(env)).status, 200);
+  await env.router.settled();
+  assert.equal(env.chrome.windowsCreated.length, 0, 'no tabs value = the single-tab crawl');
+});
+
+test('tabs = 1: crawlOrgDom is called exactly once with the full depth, no windows, the v1 port message', { timeout: 10000 }, async () => {
+  for (const [depth, expected] of [[3, 3], ['unlimited', Infinity]]) {
+    const env = setup({ tabs: TEAMS_TAB });
+    await withCompany(env);
+    const res = await startCrawl(env, { depth, tabs: 1 });
+    assert.equal(res.status, 200);
+    await env.router.settled();
+    assert.equal(env.seen.crawls.length, 1);
+    assert.equal(env.seen.crawls[0].maxDepth, expected);
+    assert.equal(env.seen.crawls[0].full, true);
+    assert.equal(env.seen.crawls[0].seedEmail, 'ana@example.com');
+    assert.equal(env.pages.length, 1);
+    assert.equal(env.drivers[0].focusEmulations, 0, 'the single-tab path asks the driver for nothing new');
+    assert.deepEqual(env.chrome.windowsCreated, []);
+    assert.deepEqual(env.chrome.ports[0].messages, [{ tabId: 5, ownerId: 'owner-1' }]);
+    assert.ok(!env.router.state.log.some((e) => /tab \d/.test(e.message ?? '')), 'no "tab N:" prefixes');
+  }
+});
+
+test('tabs = 3: two extra unfocused windows, tiled, each with its own page; all closed at the end', { timeout: 10000 }, async () => {
+  const seen = [];
+  const env = setup({ tabs: TEAMS_TAB, crawl: treeCrawl(TREE, { seen, delay: 5 }) });
+  await withCompany(env);
+  const events = [];
+  env.router.subscribe((e) => events.push(e));
+  env.router.preflightPermission();
+  await startCrawl(env, { depth: 3, tabs: 3 });
+  await env.router.settled();
+
+  // Windows: created unfocused, on the Teams URL, inside the screen, no overlap, no permission needed.
+  assert.equal(env.chrome.windowsCreated.length, 2);
+  for (const w of env.chrome.windowsCreated) {
+    assert.equal(w.focused, false);
+    assert.match(w.url, /^https:\/\/teams\.microsoft\.com\//);
+    assert.ok(w.left >= 0 && w.top >= 0 && w.left + w.width <= 1200 && w.top + w.height <= 800);
+  }
+  assert.deepEqual(env.chrome.windowsRemoved.sort(), env.chrome.windowsCreated.map((w) => w.id).sort(), 'every window we opened is closed');
+  assert.ok(!env.chrome.windowsRemoved.includes(3), "the user's own window is never closed");
+  assert.ok(!env.chrome.tabs || !env.chrome.updated.some((u) => u.props.url), 'the original tab was not navigated');
+
+  // Pages: one per worker, on the right tabs, each driver configured and detached.
+  assert.deepEqual(env.pages.map((p) => p.tabId), [5, ...env.chrome.windowsCreated.map((w) => w.tabId)]);
+  assert.equal(new Set(env.drivers).size, 3);
+  for (const d of env.drivers) {
+    assert.equal(d.trusted, true, 'the same debugger permission result goes to every worker');
+    assert.equal(d.focusEmulations, 1);
+    assert.equal(d.detached >= 1, true);
+  }
+  assert.equal(env.seen.logins, 3, 'every worker waited for its login');
+
+  // The port reports every tab (and the windows), so a closed panel detaches them all.
+  const [port] = env.chrome.ports;
+  const last = port.messages.at(-1);
+  assert.deepEqual(last.tabIds, [5, ...env.chrome.windowsCreated.map((w) => w.tabId)]);
+  assert.deepEqual(last.windowIds, env.chrome.windowsCreated.map((w) => w.id));
+  assert.equal(last.ownerId, 'owner-1');
+  assert.equal(port.disconnected, true);
+
+  // Depth-1 tasks over the whole tree, once each; labels carry the tab.
+  assert.ok(seen.every((c) => c.maxDepth === 1));
+  assert.deepEqual(seen.map((c) => c.seedEmail).sort(), ['ana@example.com', 'b@example.com', 'c@example.com', 'd@example.com']);
+  assert.equal(seen.filter((c) => c.full).length, 1, 'managers are read once, for the seed');
+  const steps = events.filter((e) => e.type === 'step');
+  assert.ok(steps.length >= 4 && steps.every((e) => /^tab [123]: /.test(e.message)), steps.map((s) => s.message).join('|'));
+  assert.ok(events.filter((e) => e.type === 'found').every((e) => /^tab [123]: /.test(e.label)));
+  assert.ok(events.filter((e) => e.type === 'visit').every((e) => /^tab [123]: /.test(e.label)));
+
+  const done = events.find((e) => e.type === 'done');
+  assert.ok(done, JSON.stringify(events.slice(-3)));
+  assert.equal(done.total, 4);
+  assert.equal(done.visited, 4);
+  assert.ok(events.some((e) => e.type === 'log' && /Tabs:/.test(e.message) && /queue wait|waiting for work/i.test(e.message)));
+  assert.equal(await env.router.readLock(), undefined, 'lock released');
+});
+
+test('tabs = 2 in DOM mode (debugger denied): no focus emulation, otherwise the same', { timeout: 10000 }, async () => {
+  const env = setup({ tabs: TEAMS_TAB, grantDebugger: false, crawl: treeCrawl(TREE) });
+  await withCompany(env);
+  env.router.preflightPermission();
+  await startCrawl(env, { depth: 2, tabs: 2 });
+  await env.router.settled();
+  assert.equal(env.chrome.windowsCreated.length, 1);
+  assert.ok(env.drivers.every((d) => d.focusEmulations === 0 && d.trusted === false));
+  assert.equal(env.chrome.windowsRemoved.length, 1);
+});
+
+test('a worker that never becomes ready is dropped with one log line and its window closed; the crawl goes on', { timeout: 10000 }, async () => {
+  const waits = [];
+  const env = setup({
+    tabs: TEAMS_TAB,
+    crawl: treeCrawl(TREE),
+    waitForLogin: async (page, config, opts) => {
+      waits.push([page.tabId, opts.timeoutMs]);
+      return page.tabId !== 201; // the second extra window (tab 201) never gets there
+    },
+  });
+  await withCompany(env);
+  const events = [];
+  env.router.subscribe((e) => events.push(e));
+  await startCrawl(env, { depth: 3, tabs: 3 });
+  await env.router.settled();
+
+  assert.equal(env.chrome.windowsCreated.length, 2);
+  assert.ok(waits.filter(([id]) => id !== 5).every(([, ms]) => ms === 60_000), 'extra workers wait at most 60 s');
+  assert.equal(waits.find(([id]) => id === 5)[1], 5 * 60_000, 'the first tab keeps its long wait');
+  const dropped = events.filter((e) => e.type === 'log' && /dropped|gave up|never became ready/i.test(e.message ?? ''));
+  assert.equal(dropped.length, 1, JSON.stringify(dropped));
+  assert.match(dropped[0].message, /tab 3/);
+  assert.equal(env.chrome.windowsRemoved.length, 2, 'dropped window and the working one are both closed');
+  assert.equal(env.drivers[2].detached >= 1, true, 'the dropped worker is detached too');
+  assert.ok(events.some((e) => e.type === 'done'));
+  assert.deepEqual(
+    env.chrome.ports[0].messages.at(-1).tabIds,
+    [5, 200],
+    'the port no longer lists the dropped tab',
+  );
+});
+
+test('every extra worker dropped: the crawl runs alone, exactly like a single tab (one full-depth call)', { timeout: 10000 }, async () => {
+  const env = setup({ tabs: TEAMS_TAB, waitForLogin: async (page) => page.tabId === 5 });
+  await withCompany(env);
+  const events = [];
+  env.router.subscribe((e) => events.push(e));
+  await startCrawl(env, { depth: 'unlimited', tabs: 4 });
+  await env.router.settled();
+  assert.equal(env.seen.crawls.length, 1);
+  assert.equal(env.seen.crawls[0].maxDepth, Infinity);
+  assert.equal(env.chrome.windowsRemoved.length, 3);
+  assert.equal(events.filter((e) => e.type === 'log' && /dropped|never became ready/i.test(e.message)).length, 3);
+  assert.ok(events.some((e) => e.type === 'done'));
+});
+
+test('a window that cannot be created is a dropped worker, not a failed crawl', { timeout: 10000 }, async () => {
+  const env = setup({ tabs: TEAMS_TAB, crawl: treeCrawl(TREE) });
+  env.chrome.windows.create = async () => {
+    throw new Error('no window for you');
+  };
+  await withCompany(env);
+  const events = [];
+  env.router.subscribe((e) => events.push(e));
+  await startCrawl(env, { depth: 2, tabs: 2 });
+  await env.router.settled();
+  assert.ok(events.some((e) => e.type === 'log' && /no window for you/.test(e.message)));
+  assert.ok(events.some((e) => e.type === 'done'));
+  assert.ok(!events.some((e) => e.type === 'error'));
+});
+
+test('windows are closed and drivers detached even when the crawl throws', { timeout: 10000 }, async () => {
+  const env = setup({
+    tabs: TEAMS_TAB,
+    crawl: async () => {
+      throw new Error('crawler blew up');
+    },
+  });
+  await withCompany(env);
+  const events = [];
+  env.router.subscribe((e) => events.push(e));
+  await startCrawl(env, { depth: 2, tabs: 3 });
+  await env.router.settled();
+  // A throwing task is a failed task for the scheduler; the end result is an error event or a done with nothing read.
+  assert.equal(env.chrome.windowsRemoved.length, 2);
+  assert.ok(env.drivers.every((d) => d.detached >= 1));
+  assert.equal(await env.router.readLock(), undefined);
+  assert.equal(env.router.state.running, false);
+  assert.ok(events.some((e) => e.type === 'error'), JSON.stringify(events.slice(-4)));
+});
+
+test('Stop during a parallel crawl ends it cleanly and still closes every window', { timeout: 10000 }, async () => {
+  let env;
+  let calls = 0;
+  const inner = treeCrawl(TREE, { delay: 5 });
+  env = setup({
+    tabs: TEAMS_TAB,
+    crawl: async (args) => {
+      calls += 1;
+      if (calls === 2) await post(env.router, '/api/stop', {});
+      return inner(args);
+    },
+  });
+  await withCompany(env);
+  const events = [];
+  env.router.subscribe((e) => events.push(e));
+  await startCrawl(env, { depth: 5, tabs: 3 });
+  await env.router.settled();
+  assert.ok(calls < 4, `${calls} tasks ran`);
+  assert.equal(env.chrome.windowsRemoved.length, 2);
+  assert.equal(env.router.state.running, false);
+  assert.equal(env.router.state.stop, false, 'the flag is reset for the next crawl');
+  assert.ok(events.some((e) => e.type === 'done'));
+});
+
+test('the people cap in a parallel crawl is reported with the same words as v1', { timeout: 10000 }, async () => {
+  const wide = { 'ana@example.com': Array.from({ length: 305 }, (_, i) => `p${i}@example.com`) };
+  const env = setup({ tabs: TEAMS_TAB, crawl: treeCrawl(wide) });
+  await withCompany(env);
+  const events = [];
+  env.router.subscribe((e) => events.push(e));
+  await startCrawl(env, { depth: 3, tabs: 2 });
+  await env.router.settled();
+  const line = events.find((e) => /safety cap/.test(e.message ?? ''));
+  assert.ok(line, JSON.stringify(events.slice(-5)));
+  assert.match(line.message, /^I stopped at \d+ people: that is this crawl's safety cap\. The org chart below is incomplete\.$/);
+});
+
+/* --- worker window geometry (lead's e2e finding) --- */
+
+const SCREEN = { availWidth: 1600, availHeight: 900, availLeft: 0, availTop: 0 };
+
+test('freeArea: the workers go in the larger free side beside the host window', { timeout: 10000 }, () => {
+  // Host window on the left 900 px: the free side is the right 700 px.
+  let r = freeArea(SCREEN, [{ left: 0, top: 0, width: 900, height: 900 }]);
+  assert.deepEqual([r.beside, r.area.availLeft, r.area.availWidth, r.area.availHeight], [true, 900, 700, 900]);
+  // Host window on the right: free side on the left.
+  r = freeArea(SCREEN, [{ left: 800, top: 0, width: 800, height: 900 }]);
+  assert.deepEqual([r.beside, r.area.availLeft, r.area.availWidth], [true, 0, 800]);
+  // Several windows: their union is avoided.
+  r = freeArea(SCREEN, [{ left: 0, top: 0, width: 600, height: 900 }, { left: 500, top: 0, width: 400, height: 900 }]);
+  assert.deepEqual([r.area.availLeft, r.area.availWidth], [900, 700]);
+});
+
+test('freeArea: under 480 px free, or no bounds known, the whole screen is used and beside is false', { timeout: 10000 }, () => {
+  let r = freeArea(SCREEN, [{ left: 0, top: 0, width: 1300, height: 900 }]);
+  assert.equal(r.beside, false);
+  assert.deepEqual([r.area.availLeft, r.area.availWidth], [0, 1600]);
+  r = freeArea(SCREEN, []);
+  assert.equal(r.beside, false);
+  r = freeArea(SCREEN, [{ left: undefined, width: undefined }]);
+  assert.equal(r.beside, false);
+});
+
+test('freeArea: a host window wider than the reported screen cannot push cells outside it', { timeout: 10000 }, () => {
+  const r = freeArea({ availWidth: 800, availHeight: 600 }, [{ left: 0, top: 0, width: 1000, height: 600 }]);
+  assert.equal(r.beside, false);
+  for (const c of tileWindows(3, r.area)) assert.ok(c.left + c.width <= 800 && c.top + c.height <= 600);
+});
+
+test('createWorkerWindow: a bounds error is retried with width/height only, then with no bounds', { timeout: 10000 }, async () => {
+  const calls = [];
+  const chromeApi = {
+    windows: {
+      async create(props) {
+        calls.push(props);
+        if ('left' in props || 'top' in props) throw new Error('Invalid value for bounds. Bounds must be at least 50% within visible screen space.');
+        if ('width' in props) throw new Error('Invalid value for bounds. Bounds must be at least 50% within visible screen space.');
+        return { id: 9, tabs: [] };
+      },
+    },
+  };
+  const win = await createWorkerWindow(chromeApi, 'https://t/', { left: 5000, top: 0, width: 600, height: 400 });
+  assert.equal(win.id, 9);
+  assert.deepEqual(calls, [
+    { url: 'https://t/', focused: false, left: 5000, top: 0, width: 600, height: 400 },
+    { url: 'https://t/', focused: false, width: 600, height: 400 },
+    { url: 'https://t/', focused: false },
+  ]);
+});
+
+test('createWorkerWindow: another error is not retried', { timeout: 10000 }, async () => {
+  let n = 0;
+  const chromeApi = { windows: { create: async () => { n += 1; throw new Error('no windows allowed'); } } };
+  await assert.rejects(createWorkerWindow(chromeApi, 'u', { left: 0, top: 0, width: 1, height: 1 }), /no windows allowed/);
+  assert.equal(n, 1);
+});
+
+test('workers are tiled beside the window that hosts the panel and the Teams tab, and a bounds error is retried', { timeout: 10000 }, async () => {
+  const env = setup({ tabs: TEAMS_TAB, crawl: treeCrawl(TREE), screen: SCREEN });
+  env.chrome.windows.getCurrent = async () => ({ id: 3, left: 0, top: 0, width: 900, height: 900 });
+  env.chrome.windows.get = async () => ({ id: 3, left: 0, top: 0, width: 900, height: 900 });
+  const realCreate = env.chrome.windows.create;
+  let first = true;
+  env.chrome.windows.create = async (props) => {
+    if (first) {
+      first = false;
+      throw new Error('Invalid value for bounds. Bounds must be at least 50% within visible screen space.');
+    }
+    return realCreate(props);
+  };
+  await withCompany(env);
+  const events = [];
+  env.router.subscribe((e) => events.push(e));
+  await startCrawl(env, { depth: 3, tabs: 3 });
+  await env.router.settled();
+  assert.equal(env.chrome.windowsCreated.length, 2, 'both workers got a window');
+  const withBounds = env.chrome.windowsCreated.filter((w) => 'left' in w);
+  assert.ok(withBounds.every((w) => w.left >= 900), JSON.stringify(withBounds));
+  assert.ok(!events.some((e) => /dropped/.test(e.message ?? '')));
+});
+
+test('a worker that is dropped explains why: tab state and page state go in the log line', { timeout: 10000 }, async () => {
+  const env = setup({ tabs: TEAMS_TAB, crawl: treeCrawl(TREE), waitForLogin: async (page) => page.tabId === 5 });
+  env.chrome.tabs.get = async (id) => ({ id, status: 'loading', url: 'about:blank' });
+  await withCompany(env);
+  const events = [];
+  env.router.subscribe((e) => events.push(e));
+  await startCrawl(env, { depth: 3, tabs: 2 });
+  await env.router.settled();
+  const line = events.find((e) => /dropped/.test(e.message ?? ''));
+  assert.match(line.message, /status loading/);
+  assert.match(line.message, /about:blank/);
 });

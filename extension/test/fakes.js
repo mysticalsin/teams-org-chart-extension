@@ -63,9 +63,21 @@ export function makeChrome({ tabs = [], grantDebugger = true } = {}) {
         return { id, ...props };
       },
     },
+    windowsCreated: [],
+    windowsRemoved: [],
     windows: {
       async update(id, props) {
         chrome.focusedWindows.push({ id, props });
+      },
+      /** Like chrome.windows.create: the new window comes back with its one tab. */
+      async create(props) {
+        const id = 500 + chrome.windowsCreated.length;
+        const tab = { id: 200 + chrome.windowsCreated.length, windowId: id, url: props.url };
+        chrome.windowsCreated.push({ ...props, id, tabId: tab.id });
+        return { id, tabs: [tab] };
+      },
+      async remove(id) {
+        chrome.windowsRemoved.push(id);
       },
     },
     permissions: {

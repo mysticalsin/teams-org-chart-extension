@@ -59,6 +59,15 @@
         <option value="unlimited">No limit</option>
       </select>
     </div>
+    <div class="field field--levels">
+      <label for="tabs">Parallel tabs</label>
+      <select id="tabs">
+        <option value="1">1</option>
+        <option value="2">2</option>
+        <option value="3" selected>3</option>
+        <option value="4">4</option>
+      </select>
+    </div>
     <button class="btn btn--primary" id="start" type="submit">Generate org chart</button>
 
     <div class="options">
@@ -74,6 +83,7 @@
       </label>
     </div>
 
+    <p class="help" id="tabs-hint">Each extra tab opens its own small Teams window; leave them uncovered while the crawl runs.</p>
     <p class="help">The crawl opens the person's chat in your Teams tab, enters the profile card and reads the
     org chart on screen, going down through the direct reports. A Teams tab will be used (or opened):
     <b>leave it open</b> &mdash; it is the tool at work.</p>

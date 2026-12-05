@@ -122,6 +122,7 @@ export function createPage(tabId, { chromeApi = globalThis.chrome, log = () => {
   let trustedAvailable = false;
   let escalationFailed = false;
   let attached = false;
+  let focusEmulationWanted = false;
   let handleSeq = 0;
 
   /** One executeScript round trip. Rejections and result.error both throw. */
@@ -168,6 +169,13 @@ export function createPage(tabId, { chromeApi = globalThis.chrome, log = () => {
     log('debugger detached (yellow bar cancelled?), continuing with DOM clicks');
   };
 
+  // Best effort: a tab that cannot do it is still crawled, only maybe slower.
+  const sendFocusEmulation = () =>
+    cdp('Emulation.setFocusEmulationEnabled', { enabled: true }).then(
+      () => {},
+      (err) => log(`could not keep the tab awake (focus emulation): ${err?.message ?? err}`),
+    );
+
   const driver = {
     get mode() {
       return mode;
@@ -190,7 +198,19 @@ export function createPage(tabId, { chromeApi = globalThis.chrome, log = () => {
       attached = true;
       mode = 'trusted';
       chromeApi.debugger.onDetach.addListener(onDetach);
+      if (focusEmulationWanted) await sendFocusEmulation();
       return true;
+    },
+    /**
+     * Parallel tabs (DESIGN section 10): a tab in a window that is not focused gets
+     * throttled and reports itself hidden. With the debugger attached, CDP can make the
+     * page believe it has focus. Asking is a promise for later in DOM mode (nothing is
+     * attached yet; escalate() sends it right after attaching). Never called for a
+     * single-tab crawl, so that path sends nothing new.
+     */
+    async focusEmulation() {
+      focusEmulationWanted = true;
+      if (attached) await sendFocusEmulation();
     },
     async detach() {
       chromeApi.debugger.onDetach.removeListener(onDetach);

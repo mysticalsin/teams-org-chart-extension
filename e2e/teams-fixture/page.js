@@ -13,12 +13,19 @@
  *                                                + visible job title + button[aria-label="View profile of Last, First"]
  *
  * State lives in JS, keyed by e-mail. window.__FIXTURE = { people, peers, me, options } is set by index.js.
- * Options: trustedCardOnly (the avatar ignores synthetic clicks), delayMs (render delay).
+ * Options: trustedCardOnly (the avatar ignores synthetic clicks), delayMs (render delay), and the
+ * optional realism knobs loadMs (deep-link load), switchMs (profile switch), tabMs (card tab click).
+ * options.org === 'large' is resolved by index.js (it picks which cast goes into window.__FIXTURE).
  */
 (function () {
   var F = window.__FIXTURE;
   var options = F.options || {};
   var delay = options.delayMs == null ? 30 : options.delayMs;
+  // Realism knobs (crawl-parallel only; each defaults to delayMs): a deep-link page load is the
+  // expensive operation in real Teams, a profile switch is cheaper, a tab click cheaper still.
+  var loadDelay = options.loadMs == null ? delay : options.loadMs;
+  var switchDelay = options.switchMs == null ? delay : options.switchMs;
+  var tabDelay = options.tabMs == null ? delay : options.tabMs;
 
   var byEmail = {};
   F.people.concat(F.peers).forEach(function (person) { byEmail[person.email] = person; });
@@ -122,11 +129,11 @@
   }
 
   function pushProfile(email) {
-    setTimeout(function () { stack.push(email); tab = 'overview'; renderCard(); }, delay);
+    setTimeout(function () { stack.push(email); tab = 'overview'; renderCard(); }, switchDelay);
   }
 
   function popProfile() {
-    setTimeout(function () { stack.pop(); tab = 'overview'; renderCard(); }, delay);
+    setTimeout(function () { stack.pop(); tab = 'overview'; renderCard(); }, switchDelay);
   }
 
   function closeCard() { stack = []; host.textContent = ''; }
@@ -226,7 +233,7 @@
           tab = t[0];
           buttons.forEach(function (x, i) { x.setAttribute('aria-selected', String(TABS[i][0] === tab)); });
           fillPanel();
-        }, delay);
+        }, tabDelay);
       });
       return b;
     });
@@ -242,6 +249,6 @@
     host.appendChild(dialog);
   }
 
-  window.addEventListener('hashchange', function () { setTimeout(renderChat, delay); });
-  setTimeout(renderChat, delay);
+  window.addEventListener('hashchange', function () { setTimeout(renderChat, loadDelay); });
+  setTimeout(renderChat, loadDelay);
 })();

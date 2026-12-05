@@ -676,9 +676,16 @@ async function reopenSeed(page, config, seedEmail, step, memory, seedFocus) {
  * A person read earlier in THIS crawl does not count: reopening the name then is a
  * namesake check, and without the tabs there is no e-mail to tell the two apart.
  */
-export function wasReadBefore(graph, visited, nameKey) {
+export function wasReadBefore(graph, visited, nameKey, crawlStartedAt = Infinity) {
   const known = graph.people[nameKey];
-  return Boolean(known?.email && known?.crawledAt) && !graph.homonimos?.[nameKey] && !visited.has(nameKey);
+  return (
+    Boolean(known?.email && known?.crawledAt) &&
+    !graph.homonimos?.[nameKey] &&
+    !visited.has(nameKey) &&
+    // Parallel tabs run one crawlOrgDom per task, each with its own `visited`; a
+    // read stamped after the crawl started was this crawl's, whichever task did it.
+    Date.parse(known.crawledAt) < crawlStartedAt
+  );
 }
 
 /**
@@ -761,6 +768,9 @@ export async function crawlOrgDom({
   full = false,
   onProgress = () => {},
   shouldStop = () => false,
+  // When the whole crawl started. Parallel tabs pass one shared value; a single
+  // crawl uses its own start, which is what `visited` already covered.
+  crawlStartedAt = Date.now(),
 }) {
   const step = (message) => onProgress({ type: 'step', message });
   const visited = new Set();
@@ -980,7 +990,7 @@ export async function crawlOrgDom({
     // e-mail is what needs checking.
     const likelyKey = keyOf(reading.focus.name);
     const known = graph.people[likelyKey];
-    const alreadyRead = wasReadBefore(graph, visited, likelyKey);
+    const alreadyRead = wasReadBefore(graph, visited, likelyKey, crawlStartedAt);
 
     let details;
     if (alreadyRead) {

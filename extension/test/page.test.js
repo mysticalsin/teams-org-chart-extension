@@ -543,3 +543,44 @@ test('trusted click: once mousePressed went out it is never retried; a failed mo
   await assert.rejects(page.locator('#a').click({ timeout: 2000 }), /not attached/);
   assert.deepEqual(sent, ['mouseMoved', 'mousePressed', 'mouseReleased'], 'exactly one press');
 });
+
+test('focusEmulation: a no-op in DOM mode, sent once the debugger attaches, and never unless asked', { timeout: 10000 }, async () => {
+  // Not asked (the single-tab crawl): attaching sends nothing extra.
+  const plain = fakeChrome();
+  const p0 = createPage(7, { chromeApi: plain.chromeApi });
+  p0.driver.setTrustedAvailable(true);
+  await p0.driver.escalate();
+  assert.deepEqual(plain.calls.cdp, []);
+
+  // Asked while still in DOM mode: nothing on the wire yet, no error.
+  const fc = fakeChrome();
+  const page = createPage(7, { chromeApi: fc.chromeApi });
+  page.driver.setTrustedAvailable(true);
+  await page.driver.focusEmulation();
+  assert.deepEqual(fc.calls.cdp, []);
+  assert.deepEqual(fc.calls.attach, []);
+
+  // The attach that follows turns it on for this tab.
+  await page.driver.escalate();
+  assert.deepEqual(fc.calls.cdp, [['Emulation.setFocusEmulationEnabled', { enabled: true }]]);
+
+  // Asked when already trusted: sent right away.
+  const late = fakeChrome();
+  const p2 = createPage(7, { chromeApi: late.chromeApi });
+  p2.driver.setTrustedAvailable(true);
+  await p2.driver.escalate();
+  await p2.driver.focusEmulation();
+  assert.deepEqual(late.calls.cdp, [['Emulation.setFocusEmulationEnabled', { enabled: true }]]);
+});
+
+test('focusEmulation: a CDP failure is swallowed (a tab that cannot do it still crawls)', { timeout: 10000 }, async () => {
+  const fc = fakeChrome();
+  fc.chromeApi.debugger.sendCommand = async () => {
+    throw new Error('not allowed');
+  };
+  const page = createPage(7, { chromeApi: fc.chromeApi });
+  page.driver.setTrustedAvailable(true);
+  await page.driver.escalate();
+  await page.driver.focusEmulation(); // must not throw
+  assert.equal(page.driver.mode, 'trusted');
+});

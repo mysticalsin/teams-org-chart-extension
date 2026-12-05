@@ -56,3 +56,18 @@ test('restoreOwnerManager leaves a manager that is already set', () => {
   restoreOwnerManager(g, { managerKey: 'camila', previousManagerKey: 'rafael' }, 'a');
   assert.equal(g.people.a.managerKey, 'camila');
 });
+
+// Parallel tabs run one crawlOrgDom per task, each with an empty `visited`. A
+// name another worker read earlier in the SAME crawl must still be reopened, or
+// the second namesake is merged into the first (seen in the 3-tab e2e run).
+test('a name read earlier in this crawl by ANOTHER task is reopened (crawl start time)', () => {
+  const crawlStartedAt = Date.parse('2026-12-05T10:00:00.000Z');
+  const g = graphWith({ email: 'a@x.com', crawledAt: '2026-12-05T10:00:03.000Z' });
+  assert.equal(wasReadBefore(g, new Set(), 'ferraz, aline', crawlStartedAt), false);
+});
+
+test('a name read before this crawl started may still skip its tabs', () => {
+  const crawlStartedAt = Date.parse('2026-12-05T10:00:00.000Z');
+  const g = graphWith({ email: 'a@x.com', crawledAt: '2026-12-04T18:00:00.000Z' });
+  assert.equal(wasReadBefore(g, new Set(), 'ferraz, aline', crawlStartedAt), true);
+});

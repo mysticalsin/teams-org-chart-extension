@@ -1108,6 +1108,16 @@
         });
     }
 
+    // Parallel tabs: the choice is remembered. Storage can be blocked, so both ends are guarded.
+    var tabsEl = document.getElementById('tabs');
+    try {
+      var savedTabs = localStorage.getItem('parallel-tabs');
+      if (savedTabs && /^[1-4]$/.test(savedTabs)) tabsEl.value = savedTabs;
+    } catch (e) { /* default stays */ }
+    tabsEl.addEventListener('change', function () {
+      try { localStorage.setItem('parallel-tabs', tabsEl.value); } catch (e) { /* not remembered */ }
+    });
+
     form.addEventListener('submit', function (event) {
       event.preventDefault();
       var seed = document.getElementById('seed').value.trim();
@@ -1132,6 +1142,7 @@
         body: JSON.stringify({
           seed: seed,
           depth: level === 'unlimited' ? 'unlimited' : Number(level),
+          tabs: Number(tabsEl.value),
           full: document.getElementById('full').checked,
           fresh: document.getElementById('fresh').checked,
           placement: placement()

@@ -10,7 +10,10 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { installFakeTeams } from './teams-fixture/index.js';
 
-export const EXTENSION_DIR = fileURLToPath(new URL('../extension', import.meta.url));
+// TOC_E2E_EXTENSION_DIR points the suite at the packaged folder (dist/...), so
+// the gate also proves what colleagues actually install, not only the sources.
+export const EXTENSION_DIR =
+  process.env.TOC_E2E_EXTENSION_DIR || fileURLToPath(new URL('../extension', import.meta.url));
 export const TEAMS_URL = 'https://teams.microsoft.com/v2/';
 
 /**
@@ -65,6 +68,9 @@ export async function launch({ extensionDir = EXTENSION_DIR, grantDebugger, team
       // The crawler runs in a hidden tab while Teams is in front; keep its timers at full speed.
       '--no-sandbox', // Chromium's own sandbox cannot nest inside a restricted build environment
       '--disable-crash-reporter',
+      // Offline for real: no hostname resolves, so a page that escapes context.route
+      // fails instead of reaching the internet (the Teams fixture is served by the route).
+      '--host-resolver-rules=MAP * ~NOTFOUND',
       '--disable-background-timer-throttling',
       '--disable-renderer-backgrounding',
       '--disable-backgrounding-occluded-windows',
@@ -150,10 +156,14 @@ export async function createCompany(app, name) {
   }
 }
 
-/** Fills the crawl form (no limit, profile opening on) and clicks Generate. */
-export async function startCrawl(app, seed, { depth = 'unlimited', full = true } = {}) {
+/**
+ * Fills the crawl form (no limit, profile opening on) and clicks Generate.
+ * `tabs` defaults to 1 here (the screen's own default is 3), so the single-tab runs stay single-tab.
+ */
+export async function startCrawl(app, seed, { depth = 'unlimited', full = true, tabs = 1 } = {}) {
   await app.locator('#seed').fill(seed);
   await app.locator('#depth').selectOption(depth);
+  await app.locator('#tabs').selectOption(String(tabs));
   await app.locator('#full').setChecked(full);
   await app.locator('#start').click();
 }

@@ -195,6 +195,53 @@ Goal: about 3× faster wall-clock with 3 to 4 Teams tabs crawling at once. No cl
 - **Progress:** aggregate counts + one status line per worker ("tab 2: Braga, Helena").
   "Where the time went" adds queue wait.
 
+**Implemented (v1.1 build, 2026-12-05).** `extension/core/parallel.js` (scheduler, pure),
+`router.js` (`tabs` 1 to 4, default 1; `openWorkers`, `crawlParallel`, `tileWindows`),
+`driver/page.js` (`driver.focusEmulation()`), `background.js` (`{ tabIds, windowIds }`),
+`app.html`/`app.js` (Parallel tabs select, default 3, remembered in localStorage). `crawlOrgDom` is unchanged.
+With `tabs = 1`, or when every extra window is dropped, the crawl is the same single `crawlOrgDom` call with the full depth.
+**Scheduling policy (revised after the first E2E, which measured 3 tabs at 28 s against 17 s for 1 tab).**
+The "every person is a depth-1 task" model above is the expand phase only. Each task starts with a deep-link
+page load, the most expensive operation in real Teams, while the single-tab DFS moves with cheap card clicks, so
+making every person a task buys parallelism with a page load per person. The built policy decides per task, when it
+is dequeued, so it adapts as the queue grows and shrinks:
+
+- **expand:** while queued + running (the task itself counted) is below 3 per active worker (`EXPAND_FACTOR`), the task
+  runs `crawlOrgDom` with `maxDepth` 1 and its reports with an e-mail are queued. The top levels fan out.
+- **subtree:** once the frontier is that wide, a task with `depthLeft > 1` runs `crawlOrgDom` with `maxDepth = depthLeft`,
+  the full v1 DFS of its branch (one page load, then clicks). Its children are NOT queued: the branch is covered.
+- **known leaves are not reopened:** a report read in this crawl with nobody reporting to them is never queued; a task
+  would pay a page load to learn what the panel already said.
+- Unchanged: one v1 fallback per parent for reports without an e-mail, claimed set, cap, stop, retry once, retire after
+  two failures in a row. A wide task gets the remaining shared budget.
+- The shared `crawlStartedAt` makes "already read" mean "read before this crawl started", so a person read by another
+  task of this crawl is still opened for the namesake check.
+
+Cost model in `parallel.test.js` (load 4 times a profile switch, 40 people): 4 workers take about 0.4 of the time of
+1 worker on the same scheduler, but only about 1.0 times the single-tab v1 DFS. Real gains need bigger orgs or a larger
+load-to-switch ratio; the E2E fake Teams uses 2000 ms loads, 600 ms switches, 150 ms tab clicks to check the real shape.
+
+Deviations from the text above, all small:
+
+- Task shape is `{ email | via, depthLeft }` (plus an internal level and attempt count), not `{ managerKey, targetKey }`.
+  The follow-up for reports without an e-mail is ONE fallback per parent: `crawlOrgDom` from the parent with
+  `maxDepth = depthLeft` (plain v1 DFS for that branch, coverage equals v1), not a click-down to each target. It
+  also reopens the reports that had an e-mail and were queued as normal tasks (duplicate work, accepted). The count
+  is shown on screen.
+- A failed task is retried once on another worker; two failures in a row retire a worker; a task that fails twice is
+  counted in "branches left unexplored" on screen. Not in the original text.
+- The people cap is soft by up to one task per worker (a running task is never cut). It counts distinct people listed
+  (focus plus reports), and the on-screen wording is v1's "I stopped at N people: that is this crawl's safety cap...".
+- `full` (read the seed's managers) is passed to the seed task only, as in the single-tab crawl.
+- `focusEmulation()` is a promise in DOM mode: the debugger attaches lazily, so `escalate()` sends
+  `Emulation.setFocusEmulationEnabled` right after it attaches. A single-tab crawl never asks for it.
+- The service worker also closes the extra windows when the panel disappears mid-crawl (`windowIds`).
+- Not done: the "global pause on repeated failures". Per-tab adaptive pace is crawlOrgDom's own, unchanged.
+- Extra windows are tiled in the larger free side beside the window that hosts the panel and the one with the Teams
+  tab (`freeArea`, bounds from `chrome.windows`, `screen.avail*` only a hint). Under about 480 px free they use the whole
+  screen and one hint is logged. A bounds error from `windows.create` is retried with width/height only, then with no
+  bounds (`createWorkerWindow`). A dropped worker's log line includes the tab and page state at that moment.
+
 **Top risks, only checkable on the live tenant:** Teams behavior with several tabs of the same
 account; Conditional Access or throttling reacting to parallel automation (keep the adaptive
 pace per tab and add a global pause on repeated failures); window occlusion rules on macOS.
