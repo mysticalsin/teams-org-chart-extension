@@ -7,15 +7,17 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { ME, PEERS, PEOPLE } from './org.js';
 import { LARGE_PEOPLE } from './org-large.js';
+import { WIDE_PEOPLE } from './org-wide.js';
 
 export { ME, PEERS, PEOPLE, SEED, displayName } from './org.js';
 export { LARGE_PEOPLE } from './org-large.js';
+export { WIDE_PEOPLE } from './org-wide.js';
 
 const TEAMS_FIXTURE_URL = 'https://teams.microsoft.com/v2/';
 const PAGE_JS = readFileSync(fileURLToPath(new URL('./page.js', import.meta.url)), 'utf8');
 
 export function fixtureHtml(options = {}) {
-  const people = options.org === 'large' ? LARGE_PEOPLE : PEOPLE;
+  const people = options.org === 'large' ? LARGE_PEOPLE : options.org === 'wide' ? WIDE_PEOPLE : PEOPLE;
   const data = JSON.stringify({ people, peers: PEERS, me: ME, options }).replace(/</g, '\\u003c');
   return (
     `<!doctype html><html lang="${options.lang === 'fr' ? 'fr' : 'en'}"><head><meta charset="utf-8"><title>Microsoft Teams (fixture)</title></head>` +
@@ -25,7 +27,7 @@ export function fixtureHtml(options = {}) {
 
 /**
  * @param {import('playwright').BrowserContext} context
- * @param {{ trustedCardOnly?: boolean, managersTrustedOnly?: boolean, hideEmailFor?: string[], nearestManagerOnly?: boolean, nameOverrides?: object, managerListShortNames?: boolean, flickerFor?: string, flickerMs?: number, realCardLayout?: boolean, delayMs?: number, loadMs?: number, switchMs?: number, tabMs?: number, org?: 'large', lang?: 'fr' }} options
+ * @param {{ trustedCardOnly?: boolean, managersTrustedOnly?: boolean, hideEmailFor?: string[], nearestManagerOnly?: boolean, nameOverrides?: object, managerListShortNames?: boolean, flickerFor?: string, flickerMs?: number, realCardLayout?: boolean, delayMs?: number, loadMs?: number, switchMs?: number, tabMs?: number, org?: 'large'|'wide', virtualReports?: { visible: number }, lang?: 'fr' }} options
  * @returns {Promise<{ stats: Record<string, number> }>} click telemetry reported by the page
  */
 export async function installFakeTeams(context, options = {}) {

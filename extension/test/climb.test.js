@@ -132,6 +132,7 @@ import { createPage } from '../driver/page.js';
 import { createStore, bindStore } from '../core/store.js';
 import { makeArea } from './fakes.js';
 import { PEOPLE, PEERS, ME } from '../../e2e/teams-fixture/org.js';
+import { WIDE_PEOPLE } from '../../e2e/teams-fixture/org-wide.js';
 
 const PAGE_JS = readFileSync(new URL('../../e2e/teams-fixture/page.js', import.meta.url), 'utf8');
 const CONFIG = JSON.parse(readFileSync(new URL('../config/selectors.json', import.meta.url), 'utf8'));
@@ -143,7 +144,7 @@ async function withTeams(options, run) {
   const w = dom.window;
   w.Element.prototype.getBoundingClientRect = () => ({ left: 10, top: 20, width: 100, height: 20 });
   w.Element.prototype.scrollIntoView = () => {};
-  w.__FIXTURE = structuredClone({ people: PEOPLE, peers: PEERS, me: ME, options: { delayMs: 0, ...options } });
+  w.__FIXTURE = structuredClone({ people: options.org === 'wide' ? WIDE_PEOPLE : PEOPLE, peers: PEERS, me: ME, options: { delayMs: 0, ...options } });
   w.eval(PAGE_JS);
   // Let the fixture finish booting (its app bar and its first chat render are timers): a
   // goto issued before that is raced by that first render, which redraws the chat and can wipe
@@ -547,5 +548,53 @@ test('startOnCurrentCard waits for a card that is still settling (and says nothi
     });
     assert.equal(summary.error, undefined);
     assertOpened(graph, 'Braga, Helena', ['Nunes, Rafael']);
+  });
+});
+
+
+/* --- a virtualized direct reports list: rows (and their buttons) exist only near the viewport --- */
+
+test('virtualized list: a start card with 13 reports of which 4 are in the DOM at once enumerates AND opens all 13', { timeout: 60000 }, async () => {
+  const { crawlOrgDom } = await import('../core/crawlDom.js');
+  const wide = WIDE_PEOPLE.slice(1);
+  await withTeams({ org: 'wide', realCardLayout: true, virtualReports: { visible: 4 } }, async (page) => {
+    // Sanity: the fixture really hides most rows.
+    assert.ok(document.querySelectorAll('li').length < 13, 'nothing is rendered before the card opens');
+    const graph = { people: {} };
+    const steps = [];
+    const climbed = await climbFrom(page, CONFIG, {
+      seedEmail: wide.at(-1).email, levels: 'top', graph, switchTimeoutMs: 4000, startupBackoffMs: [20, 20, 20], focusWaitMs: 1500,
+    });
+    assert.equal(climbed.error, undefined, JSON.stringify(climbed));
+    assert.equal(climbed.email, HELENA);
+    const summary = await crawlOrgDom({
+      page, config: CONFIG, graph, startOnCurrentCard: { name: climbed.name }, seedEmail: climbed.email, ownEmails: [ME_ADDRESS],
+      maxDepth: 1, maxPeople: 50, full: true, onProgress: (e) => e.type === 'step' && steps.push(e.message),
+    });
+    assert.equal(summary.error, undefined);
+    assert.equal(summary.skipped, 0, 'nothing "removed before the click": ' + steps.filter((s) => /vanished/.test(s)).join(' | '));
+    assert.equal(summary.visited, 14, 'the start card plus all 13');
+    assert.ok(steps.some((s) => /direct reports list scrolls: 13 found of 13 declared/.test(s)), steps.filter((s) => /scroll/.test(s)).join(' | '));
+    for (const person of wide) {
+      const node = Object.values(graph.people).find((p) => p.email === person.email);
+      assert.ok(node?.crawledAt, `${person.email} opened`);
+      assert.equal(node.phone, person.phone, `${person.email} phone`);
+    }
+    const top = Object.values(graph.people).find((p) => p.email === HELENA);
+    assert.equal(top.directReports.length, 13);
+  });
+});
+
+test('virtualized list: deeper levels too (a manager under the start card has the same list)', { timeout: 60000 }, async () => {
+  const { crawlOrgDom } = await import('../core/crawlDom.js');
+  await withTeams({ org: 'wide', realCardLayout: true, virtualReports: { visible: 4 } }, async (page) => {
+    const graph = { people: {} };
+    const summary = await crawlOrgDom({
+      page, config: CONFIG, graph, seedEmail: HELENA, ownEmails: [ME_ADDRESS], maxDepth: 2, maxPeople: 50, full: true,
+    });
+    assert.equal(summary.error, undefined);
+    assert.equal(summary.skipped, 0);
+    assert.equal(summary.visited, 14);
+    assert.equal(Object.values(graph.people).filter((p) => p.crawledAt && p.email).length, 14);
   });
 });

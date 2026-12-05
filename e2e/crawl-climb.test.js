@@ -12,7 +12,7 @@ import {
   createCompany, events, exportCsv, launch, leftoverProcesses, lockHeld, openTabs, readOrg, startCrawl, trustedCopy, waitFinal,
 } from './helpers.js';
 import { assertCsv, assertFieldCoverage, assertWholeOrg } from './scenarios.js';
-import { PEOPLE, SEED } from './teams-fixture/index.js';
+import { PEOPLE, SEED, WIDE_PEOPLE } from './teams-fixture/index.js';
 
 // Renata Coelho: three levels below the CTO (Braga > Nunes > Pacheco > Coelho), no reports.
 const LEAF = 'renata.coelho@contoso.com';
@@ -175,6 +175,52 @@ test('trusted mode: the card flashes the WRONG person after the last hop and set
   assert.equal(final.visited, PEOPLE.length, 'Opened: everybody');
   assert.doesNotMatch(await logOf(app), /did not start|climb failed/);
   assertFieldCoverage(await readOrg(app));
+});
+
+test('trusted mode, virtualized reports: a start card with 13 reports, 4 rows in the DOM at a time, all 13 enumerated and opened', { timeout: 420_000 }, async () => {
+  copy = trustedCopy();
+  h = await launch({
+    extensionDir: copy,
+    grantDebugger: true,
+    teams: {
+      org: 'wide', virtualReports: { visible: 4 }, trustedCardOnly: true, managersTrustedOnly: true, nearestManagerOnly: true,
+      realCardLayout: true,
+    },
+  });
+  const { app } = await openTabs(h);
+  await createCompany(app, 'Climb Virtual');
+  const reports = WIDE_PEOPLE.slice(1);
+  await startCrawl(app, reports.at(-1).email, { startFrom: 'top', depth: 'unlimited' });
+
+  const final = await waitFinal(app, 400_000);
+  assert.equal(final.type, 'done', JSON.stringify(final));
+  assert.equal(final.skipped, 0, '0 unexplored: no "removed before the click"');
+  assert.equal(final.visited, WIDE_PEOPLE.length, 'the start card plus all 13');
+  const log = await logOf(app);
+  assert.match(log, /direct reports list scrolls: 13 found of 13 declared/);
+  assert.doesNotMatch(log, /could not be opened/);
+
+  const graph = await readOrg(app);
+  for (const person of WIDE_PEOPLE) {
+    const node = Object.values(graph.people).find((p) => p.email === person.email);
+    assert.ok(node?.crawledAt, `${person.email} opened`);
+    assert.equal(node.phone, person.phone, `${person.email} phone`);
+    assert.equal(node.jobTitle, person.title, `${person.email} job title`);
+  }
+});
+
+test('harness: two fresh companies in one session, the seed filled each time', { timeout: 420_000 }, async () => {
+  h = await launch({ grantDebugger: false });
+  const { app } = await openTabs(h);
+  for (const name of ['Session One', 'Session Two']) {
+    await createCompany(app, name);
+    await startCrawl(app, SEED, { depth: '1', startFrom: 0 });
+    const final = await waitFinal(app);
+    assert.equal(final.type, 'done', JSON.stringify(final));
+    // The next company is created in the same page, with a fresh event log.
+    await app.evaluate(() => { window.__events.length = 0; });
+  }
+  assert.match(await app.locator('#crawl-company').textContent(), /Session Two/);
 });
 
 test('DOM mode with managers ignoring synthetic clicks: the climb fails clearly, nothing is crawled', { timeout: 300_000 }, async () => {

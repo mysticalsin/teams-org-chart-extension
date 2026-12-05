@@ -16,6 +16,7 @@
 import {
   downloadPhotos,
   readOrgPanel,
+  scrollReportsPanel,
   readPersonDetails,
   chooseEmail,
   explainEmails,
@@ -567,6 +568,79 @@ async function expandLists(page, step, L = LEGACY) {
   return expanded;
 }
 
+/** Steps of 60% of the viewport, at most this many (a list of ~700 rows at 4 rows a screen). */
+const MAX_SCROLL_STEPS = 200;
+/** A virtualizer draws the new rows a frame or two after the scroll. */
+const SCROLL_SETTLE_MS = 120;
+
+/**
+ * Reads the Organization panel INCLUDING every direct report.
+ *
+ * Teams virtualizes the direct reports list: rows outside the viewport are not in the DOM, so a
+ * plain readOrgPanel sees only the first few. When the list scrolls, this walks it from the top
+ * down in steps, merging what each step shows (by the stable label of the "View profile" entry;
+ * the same label twice in one view are two people), and stops at the end of the list or when the
+ * number Teams declares ("Direct reports (13)") has been reached. The list is left at the top.
+ * A list that does not scroll costs one extra evaluate.
+ */
+async function readOrgPanelAll(page, L, step = () => {}) {
+  const probe = await page.evaluate(scrollReportsPanel, { labels: L.panel, action: 'top' }).catch(() => undefined);
+  if (probe?.scrollable) await page.waitForTimeout(SCROLL_SETTLE_MS);
+  const first = await page.evaluate(readOrgPanel, L.panel).catch(() => undefined);
+  if (!first?.focus || !probe?.scrollable) return first;
+
+  const byLabel = new Map(); // label -> people shown with it, in order
+  const order = [];
+  const merge = (reading) => {
+    const seenNow = new Map();
+    for (const person of reading.directReports ?? []) {
+      const key = person.openLabel ?? person.name;
+      const n = seenNow.get(key) ?? 0;
+      seenNow.set(key, n + 1);
+      if (!byLabel.has(key)) {
+        byLabel.set(key, []);
+        order.push(key);
+      }
+      byLabel.get(key)[n] = person;
+    }
+  };
+  const total = () => order.reduce((n, k) => n + byLabel.get(k).length, 0);
+
+  merge(first);
+  const declared = probe.declared;
+  let last = probe;
+  for (let i = 0; i < MAX_SCROLL_STEPS && !last.atEnd && !(declared && total() >= declared); i++) {
+    last = (await page.evaluate(scrollReportsPanel, { labels: L.panel, action: 'step' }).catch(() => undefined)) ?? { atEnd: true };
+    await page.waitForTimeout(SCROLL_SETTLE_MS);
+    const reading = await page.evaluate(readOrgPanel, L.panel).catch(() => undefined);
+    if (reading?.focus) merge(reading);
+  }
+  await page.evaluate(scrollReportsPanel, { labels: L.panel, action: 'top' }).catch(() => {});
+
+  const people = order.flatMap((k) => byLabel.get(k).filter(Boolean));
+  step(`   direct reports list scrolls: ${people.length} found${declared ? ` of ${declared} declared` : ''}`);
+  return { ...first, directReports: people };
+}
+
+/**
+ * Scrolls the direct reports list from the top until an entry labelled `label` is on screen.
+ * Resolves true when it is. A list that does not scroll is checked once.
+ */
+async function scrollToLabel(page, L, label) {
+  const shown = () => page.locator(ariaSelector(label)).filter({ visible: true }).count().catch(() => 0);
+  const probe = await page.evaluate(scrollReportsPanel, { labels: L.panel, action: 'top' }).catch(() => undefined);
+  if (probe?.scrollable) await page.waitForTimeout(SCROLL_SETTLE_MS);
+  if ((await shown()) > 0) return true;
+  if (!probe?.scrollable) return false;
+  for (let i = 0; i < MAX_SCROLL_STEPS; i++) {
+    const at = (await page.evaluate(scrollReportsPanel, { labels: L.panel, action: 'step' }).catch(() => undefined)) ?? { atEnd: true };
+    await page.waitForTimeout(SCROLL_SETTLE_MS);
+    if ((await shown()) > 0) return true;
+    if (at.atEnd) return false;
+  }
+  return false;
+}
+
 /**
  * Finds the button that opens the profile of someone in the list.
  *
@@ -583,9 +657,9 @@ async function expandLists(page, step, L = LEGACY) {
  *      recovers it.
  */
 async function findButton(page, person, step, L = LEGACY) {
-  const index = person.openIndex ?? 0;
-
   const candidates = () => {
+    // Read on every call: a retry after a scroll resets the index (see below).
+    const index = person.openIndex ?? 0;
     const list = [];
     // Visible ones only, on every path: the index is counted among visible
     // elements (readOrgPanel), and a hidden copy of the list left by a previous
@@ -616,9 +690,26 @@ async function findButton(page, person, step, L = LEGACY) {
   if (found) return found;
 
   const expanded = await expandLists(page, () => {}, L);
-  if (!expanded) return undefined;
-  step('   the list had collapsed; I reopened it and searched again');
-  return attempt();
+  if (expanded) {
+    step('   the list had collapsed; I reopened it and searched again');
+    const again = await attempt();
+    if (again) return again;
+  }
+
+  // A virtualized list draws only the rows near the viewport: the button is not in the page until
+  // its row is scrolled into view, and the element is NEW after that, so it is looked up again.
+  // Up to three tries (the index among same-named rows is only trusted on the first).
+  if (person.openLabel) {
+    for (let tryNo = 1; tryNo <= 3; tryNo++) {
+      if (!(await scrollToLabel(page, L, person.openLabel))) break;
+      step(`   scrolled the list to ${person.name} (try ${tryNo} of 3)`);
+      const revealed = await attempt();
+      if (revealed) return revealed;
+      person = { ...person, openIndex: 0 };
+      await page.waitForTimeout(SCROLL_SETTLE_MS * 2);
+    }
+  }
+  return undefined;
 }
 
 /**
@@ -1382,7 +1473,7 @@ export async function crawlOrgDom({
     // Before reading: open what the interface collapsed, otherwise the reading lies.
     await timed('lists', () => expandLists(page, step, L));
 
-    const reading = await page.evaluate(readOrgPanel, L.panel).catch(() => undefined);
+    const reading = await readOrgPanelAll(page, L, step);
     if (!reading?.focus) {
       step('panel without a person in focus, going back');
       step(`   ${await labelDiagnostics(page, L, { sections: true, seenSections: reading?.sectionsSeen, name: reading?.focus?.name })}`);

@@ -139,21 +139,51 @@ export async function openTabs(h) {
   return { teams, app };
 }
 
-/** Creates a company through the UI (first run shows the company form). */
-export async function createCompany(app, name) {
-  try {
-    await app.locator('#company-new').waitFor({ state: 'visible', timeout: 10_000 });
-    await app.locator('#company-new').fill(name, { timeout: 10_000 });
-    await app.locator('#company-form button[type=submit]').click({ timeout: 10_000 });
-    await app.locator('#crawl-company').filter({ hasText: name }).waitFor({ timeout: 10_000 });
-  } catch (error) {
-    const seen = await app.evaluate(() => ({
-      intro: document.getElementById('companies-intro')?.textContent,
-      crawlCompany: document.getElementById('crawl-company')?.textContent,
-      cards: [...document.querySelectorAll('.company-card__name')].map((n) => n.textContent),
-    }));
-    throw new Error(`company "${name}" not shown: ${JSON.stringify(seen)}\nconsole: ${(app.consoleLog ?? []).join(' | ')}\n${error.message}`);
+/**
+ * Opens the company form whatever state the panel is in: on a first run it is already up; with
+ * companies saved the list is folded away behind "Switch company", and the form lives in it.
+ */
+async function openCompanyForm(app) {
+  const input = app.locator('#company-new');
+  const deadline = Date.now() + 20_000;
+  while (Date.now() < deadline) {
+    if (await input.isVisible().catch(() => false)) return;
+    const toggle = app.locator('#switch-company');
+    // "Close" means the list is already open and the form is about to show.
+    if ((await toggle.isVisible().catch(() => false)) && /switch/i.test((await toggle.textContent().catch(() => '')) ?? '')) {
+      await toggle.click({ timeout: 5_000 }).catch(() => {});
+    }
+    await new Promise((r) => setTimeout(r, 250));
   }
+  throw new Error('the company form never became visible (neither the first-run form nor "Switch company")');
+}
+
+/**
+ * Creates a company through the UI and waits until it is the active one. Safe to call again in
+ * the same session (the second company hides behind "Switch company"), and retried: a click
+ * that lands while the panel is still redrawing is lost, so each attempt re-checks the state.
+ */
+export async function createCompany(app, name) {
+  let lastError;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      await openCompanyForm(app);
+      await app.locator('#company-new').fill(name, { timeout: 10_000 });
+      await app.locator('#company-form button[type=submit]').click({ timeout: 10_000 });
+      await app.locator('#crawl-company').filter({ hasText: name }).waitFor({ timeout: 15_000 });
+      return;
+    } catch (error) {
+      lastError = error;
+      await new Promise((r) => setTimeout(r, 500));
+    }
+  }
+  const seen = await app.evaluate(() => ({
+    intro: document.getElementById('companies-intro')?.textContent,
+    crawlCompany: document.getElementById('crawl-company')?.textContent,
+    cards: [...document.querySelectorAll('.company-card__name')].map((n) => n.textContent),
+    listHidden: document.getElementById('companies')?.hidden,
+  })).catch(() => ({}));
+  throw new Error(`company "${name}" not shown: ${JSON.stringify(seen)}\nconsole: ${(app.consoleLog ?? []).join(' | ')}\n${lastError?.message}`);
 }
 
 /**
@@ -162,7 +192,15 @@ export async function createCompany(app, name) {
  * the parked feat/parallel-tabs branch.
  */
 export async function startCrawl(app, seed, { depth = 'unlimited', startFrom, full = true, tabs } = {}) {
-  await app.locator('#seed').fill(seed);
+  // After a crawl the form folds into a summary bar: "Collect again" brings it back. Without a
+  // click the seed field is hidden and fill() times out (the warm second run of a session).
+  const seedField = app.locator('#seed');
+  if (!(await seedField.isVisible().catch(() => false))) {
+    const again = app.locator('#recrawl');
+    if (await again.isVisible().catch(() => false)) await again.click({ timeout: 5_000 }).catch(() => {});
+  }
+  await seedField.waitFor({ state: 'visible', timeout: 20_000 });
+  await seedField.fill(seed, { timeout: 10_000 });
   await app.locator('#depth').selectOption(depth);
   // "Start from": 0 / 1 / 2 / 3 / 'top'. Left alone it keeps its default, "This person".
   if (startFrom !== undefined) await app.locator('#startfrom').selectOption(String(startFrom));

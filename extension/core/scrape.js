@@ -213,6 +213,61 @@ export const readOrgPanel = (arg) => {
 };
 
 /**
+ * Moves the scroll of the DIRECT REPORTS list of the open Organization panel.
+ *
+ * Teams virtualizes that list: only the rows near the viewport exist in the DOM, so a row
+ * (and its "View profile" button) is simply not there until it is scrolled into view. This is
+ * the one place that scrolls it, in steps.
+ *
+ * The container is the first scrollable element INSIDE the section, else the section itself or
+ * its nearest scrollable ancestor (a card whose whole panel scrolls). A `scroll` event is
+ * dispatched after each move, because a virtualizer listens to it and a script-set scrollTop
+ * does not always raise one in time.
+ *
+ * Runs INSIDE the page (self-contained).
+ * @param {{ labels?: object, action: 'top'|'step', fraction?: number }} arg
+ * @returns {{ scrollable: boolean, top: number, max: number, atEnd: boolean, declared?: number }}
+ */
+export const scrollReportsPanel = (arg) => {
+  const L = (arg && arg.labels) || {};
+  const list = Array.isArray(L.sectionDirectReports) ? L.sectionDirectReports.filter((x) => typeof x === 'string' && x) : [];
+  const SECTION = new RegExp(
+    list.length ? list.map((x) => '(?:' + x + ')').join('|') : 'relat[oó]rios diretos|direct repor|subordinad',
+    'i',
+  );
+  const isVisible = (el) => {
+    const r = el.getBoundingClientRect();
+    return r.width > 2 && r.height > 2;
+  };
+  const section = Array.from(document.querySelectorAll('section[aria-label]')).find(
+    (s) => isVisible(s) && SECTION.test(s.getAttribute('aria-label') || ''),
+  );
+  if (!section) return { scrollable: false, top: 0, max: 0, atEnd: true };
+
+  // "Direct reports (13)": the number Teams itself declares, to know when every row was seen.
+  const headingText = (section.querySelector('h1,h2,h3,h4,[role="heading"]')?.textContent || '') + ' ' + (section.getAttribute('aria-label') || '');
+  const counted = /(\d{1,4})/.exec(headingText);
+  const declared = counted ? Number(counted[1]) : undefined;
+
+  const scrolls = (el) => {
+    const overflow = getComputedStyle(el).overflowY;
+    return el.scrollHeight > el.clientHeight + 4 && overflow !== 'visible' && overflow !== 'hidden';
+  };
+  let container = Array.from(section.querySelectorAll('*')).find(scrolls);
+  for (let el = section; !container && el && el !== document.documentElement; el = el.parentElement) {
+    if (scrolls(el)) container = el;
+  }
+  if (!container) return { scrollable: false, top: 0, max: 0, atEnd: true, declared };
+
+  const max = container.scrollHeight - container.clientHeight;
+  if (arg.action === 'top') container.scrollTop = 0;
+  else container.scrollTop = Math.min(max, container.scrollTop + Math.max(20, Math.floor(container.clientHeight * (arg.fraction ?? 0.6))));
+  container.dispatchEvent(new (container.ownerDocument.defaultView.Event)('scroll'));
+  const top = container.scrollTop;
+  return { scrollable: true, top, max, atEnd: top >= max - 2, declared };
+};
+
+/**
  * Reads everything it can about the person in focus, whichever tab is open.
  *
  * Deliberately generic: I do not know how each tenant organizes the "Visao

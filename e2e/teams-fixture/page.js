@@ -14,7 +14,8 @@
  *
  * State lives in JS, keyed by e-mail. window.__FIXTURE = { people, peers, me, options } is set by index.js.
  * Options: trustedCardOnly (the avatar ignores synthetic clicks), managersTrustedOnly (the entries of the
- * Managers list switch the card like any other, but ignore synthetic clicks: the real tenant), nameOverrides ({ email: { first, last } } renames people, e.g. accents and two surnames),
+ * Managers list switch the card like any other, but ignore synthetic clicks: the real tenant), virtualReports ({ visible: N }: the Direct reports list scrolls and only the N rows near the viewport, with their
+ * "View profile" buttons, are in the DOM; the rest are drawn when scrolled to, as Teams does), nameOverrides ({ email: { first, last } } renames people, e.g. accents and two surnames),
  * managerListShortNames (the Managers list shows only the FIRST surname, the card shows them all),
  * flickerFor / flickerMs (ONCE: switching to that e-mail through the Managers list lands on it, then 400 ms later the card
  * shows the PREVIOUS person for flickerMs before settling again), nearestManagerOnly (only the LAST entry of the Managers list, the direct manager, switches the card;
@@ -23,7 +24,7 @@
  * tenant's card: ONE field tab, Overview, with labelled Email / Mobile / Company / Manager rows and a
  * local-time line, no Contact tab, and the signed-in user's address as a decoy inside the card), delayMs (render delay), and the
  * optional realism knobs loadMs (deep-link load), switchMs (profile switch), tabMs (card tab click).
- * options.org === 'large' is resolved by index.js (it picks which cast goes into window.__FIXTURE).
+ * options.org is resolved by index.js (it picks which cast goes into window.__FIXTURE).
  * options.lang === 'fr' renders the UI words in French (default: English), to test that the crawler's
  * label lists, not hardcoded words, find the tab and the sections.
  */
@@ -217,6 +218,31 @@
     return el('section', { 'aria-label': label }, [el('h3', { text: label })].concat(children));
   }
 
+  var ROW_H = 44;
+  function virtualReports(reports) {
+    var visible = options.virtualReports.visible || 4;
+    var box = el('div', { style: 'height:' + (ROW_H * visible) + 'px;overflow-y:auto;position:relative' });
+    var spacer = el('ul', { style: 'height:' + (ROW_H * reports.length) + 'px;position:relative;margin:0;padding:0' });
+    box.appendChild(spacer);
+    // jsdom has no layout: give the container the sizes the CSS above gives it in a browser.
+    if (/jsdom/i.test(navigator.userAgent)) {
+      Object.defineProperty(box, 'clientHeight', { get: function () { return ROW_H * visible; } });
+      Object.defineProperty(box, 'scrollHeight', { get: function () { return ROW_H * reports.length; } });
+    }
+    var draw = function () {
+      var first = Math.max(0, Math.floor(box.scrollTop / ROW_H));
+      spacer.textContent = '';
+      reports.slice(first, first + visible).forEach(function (r, i) {
+        var item = personItem(r);
+        item.setAttribute('style', 'position:absolute;left:0;right:0;top:' + ((first + i) * ROW_H) + 'px');
+        spacer.appendChild(item);
+      });
+    };
+    box.addEventListener('scroll', draw);
+    draw();
+    return el('section', { 'aria-label': T.reports }, [el('h3', { text: T.reports + ' (' + reports.length + ')' }), box]);
+  }
+
   function orgPanel(email) {
     var person = byEmail[email];
     var out = [];
@@ -229,7 +255,8 @@
       ]),
     );
     var reports = reportsOf(email);
-    if (reports.length) out.push(section(T.reports, [el('ul', {}, reports.map(function (r) { return personItem(r); }))]));
+    if (reports.length && options.virtualReports) out.push(virtualReports(reports));
+    else if (reports.length) out.push(section(T.reports, [el('ul', {}, reports.map(function (r) { return personItem(r); }))]));
     var peers = peersOf(email);
     if (peers.length) {
       out.push(section(T.peers, [
