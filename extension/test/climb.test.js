@@ -11,23 +11,26 @@ import { collectVerified } from '../core/crawlDom.js';
 
 const chain = (n) => Array.from({ length: n }, (_, i) => ({ name: `Boss ${i + 1}` })); // top-down
 
-test('climb target: "top" is the first item of the top-down managers list', { timeout: 10000 }, () => {
-  assert.deepEqual(pickClimbTarget(chain(4), 'top'), { index: 0 });
+test('climb target: every hop is the LAST item of the managers list (the nearest manager)', { timeout: 10000 }, () => {
+  assert.deepEqual(pickClimbTarget(chain(4), 'top'), { index: 3 });
+  assert.deepEqual(pickClimbTarget(chain(4), 1), { index: 3 });
+  assert.deepEqual(pickClimbTarget(chain(4), 3), { index: 3 }, 'never the item N from the end: that is not how it is clicked');
   assert.deepEqual(pickClimbTarget(chain(1), 'top'), { index: 0 });
 });
 
-test('climb target: N levels up is the item N from the end', { timeout: 10000 }, () => {
-  assert.deepEqual(pickClimbTarget(chain(4), 1), { index: 3 }, 'one up = the direct manager, last in the list');
-  assert.deepEqual(pickClimbTarget(chain(4), 2), { index: 2 });
-  assert.deepEqual(pickClimbTarget(chain(4), 3), { index: 1 });
-  assert.deepEqual(pickClimbTarget(chain(3), 3), { index: 0 }, 'exactly the chain length is the top, no note');
+test('climb target: stops when the wanted number of hops is done', { timeout: 10000 }, () => {
+  assert.deepEqual(pickClimbTarget(chain(3), 2, 0), { index: 2 });
+  assert.deepEqual(pickClimbTarget(chain(3), 2, 1), { index: 2 });
+  assert.deepEqual(pickClimbTarget(chain(3), 2, 2), { index: -1 });
+  assert.equal(pickClimbTarget(chain(3), 'top', 99).index, 2, "'top' only stops when nobody is above");
 });
 
-test('climb target: a chain shorter than N lands on the top, with a step note', { timeout: 10000 }, () => {
-  const picked = pickClimbTarget(chain(2), 3);
-  assert.equal(picked.index, 0);
+test('climb target: a chain that ends before N hops stops there, with a step note', { timeout: 10000 }, () => {
+  const picked = pickClimbTarget([], 3, 2);
+  assert.equal(picked.index, -1);
   assert.match(picked.note, /only 2 manager\(s\)/);
-  assert.match(picked.note, /top/);
+  assert.match(picked.note, /not 3/);
+  assert.equal(pickClimbTarget([], 'top', 2).note, undefined, "'top' reaching the end is not a surprise");
 });
 
 test('climb target: nobody above (or a bad level) is index -1 with a reason', { timeout: 10000 }, () => {
@@ -142,6 +145,11 @@ async function withTeams(options, run) {
   w.Element.prototype.scrollIntoView = () => {};
   w.__FIXTURE = { people: PEOPLE, peers: PEERS, me: ME, options: { delayMs: 0, ...options } };
   w.eval(PAGE_JS);
+  // Let the fixture finish booting (its app bar and its first chat render are timers): a
+  // goto issued before that is raced by that first render, which redraws the chat and can wipe
+  // a card that was already opened.
+  for (let i = 0; i < 200 && !w.document.querySelector('[data-tid="app-bar"]'); i++) await new Promise((r) => setTimeout(r, 5));
+  await new Promise((r) => setTimeout(r, 30));
   const saved = {};
   for (const k of GLOBALS) {
     saved[k] = Object.getOwnPropertyDescriptor(globalThis, k);
@@ -162,8 +170,9 @@ async function withTeams(options, run) {
       w.location.hash = url.slice(url.indexOf('#'));
       await new Promise((r) => setTimeout(r, 20));
     };
-    bindStore(createStore({ area: makeArea() }), 'acme');
-    return await run(page);
+    const store = createStore({ area: makeArea() });
+    bindStore(store, 'acme');
+    return await run(page, store);
   } finally {
     for (const k of GLOBALS) {
       if (saved[k]) Object.defineProperty(globalThis, k, saved[k]);
@@ -177,7 +186,7 @@ const climb = (page, levels, extra = {}) => {
   const steps = [];
   const graph = { people: {} };
   return climbFrom(page, CONFIG, {
-    seedEmail: LEAF, levels, graph, switchTimeoutMs: 1500, onProgress: (e) => steps.push(e.message), ...extra,
+    seedEmail: LEAF, levels, graph, switchTimeoutMs: 1500, startupBackoffMs: [20, 20, 20], focusWaitMs: 1500, onProgress: (e) => steps.push(e.message), ...extra,
   }).then((result) => ({ result, steps, graph }));
 };
 
@@ -222,7 +231,7 @@ test('climb: managers that ignore synthetic clicks and no way to escalate fails 
   await withTeams({ managersTrustedOnly: true }, async (page) => {
     const { result } = await climb(page, 'top');
     assert.match(result.error, /^climb failed at step "open the manager's card"/);
-    assert.match(result.error, /Braga, Helena/);
+    assert.match(result.error, /hop 1: the card never switched to Pacheco, Diego/);
     assert.equal(result.email, undefined);
   });
 });
@@ -259,5 +268,198 @@ test('climb then the unchanged crawlOrgDom from the climbed e-mail maps the whol
     assert.equal(summary.lostBranches, 0);
     const emails = Object.values(graph.people).map((p) => p.email).filter(Boolean).sort();
     assert.deepEqual(emails, PEOPLE.map((p) => p.email).sort());
+  });
+});
+
+
+/* --- the descent does not depend on the climbed person's e-mail --- */
+
+test('climb: a top person whose card has no e-mail is NOT an error; it returns the name, no e-mail, a reason, and saves the chain', { timeout: 60000 }, async () => {
+  await withTeams({ hideEmailFor: ['helena.braga@contoso.com'] }, async (page) => {
+    const { result, steps, graph } = await climb(page, 'top');
+    assert.equal(result.error, undefined, JSON.stringify(result));
+    assert.equal(result.name, 'Braga, Helena');
+    assert.equal(result.email, undefined);
+    assert.equal(result.emailReason, 'none visible');
+    assert.ok(steps.includes('   card e-mails seen: 0, rejected: 0 (reason: none visible)'));
+    assert.equal(steps.filter((s) => /could not confirm .*e-mail/.test(s)).length, 1, 'one step line, no matter the retry');
+    assert.ok(Object.values(graph.people).some((p) => p.displayName === 'Pacheco, Diego'), 'the chain is in the graph');
+  });
+});
+
+test('climb: the chain read from the panel is saved to the store even when the climb then fails', { timeout: 60000 }, async () => {
+  await withTeams({ managersTrustedOnly: true }, async (page, store) => {
+    const { result, graph } = await climb(page, 'top');
+    assert.match(result.error, /climb failed/);
+    await store.flush();
+    const stored = await store.loadGraph('acme');
+    assert.ok(Object.keys(stored.people).length >= 4, `saved ${Object.keys(stored.people).length}`);
+    assert.ok(Object.keys(graph.people).length >= 4);
+  });
+});
+
+test('crawlOrgDom startOnCurrentCard: maps the whole org with no deep link and no root e-mail', { timeout: 60000 }, async () => {
+  const { crawlOrgDom } = await import('../core/crawlDom.js');
+  await withTeams({ hideEmailFor: ['helena.braga@contoso.com'] }, async (page) => {
+    const graph = { people: {} };
+    const climbed = await climbFrom(page, CONFIG, { seedEmail: LEAF, levels: 'top', graph, switchTimeoutMs: 1500 });
+    const gotos = [];
+    const realGoto = page.goto;
+    page.goto = async (url) => { gotos.push(url); return realGoto(url); };
+    const steps = [];
+    const summary = await crawlOrgDom({
+      page, config: CONFIG, graph, startOnCurrentCard: { name: climbed.name }, seedEmail: climbed.email,
+      maxDepth: Infinity, maxPeople: 1000, full: true, onProgress: (e) => e.type === 'step' && steps.push(e.message),
+    });
+    assert.equal(summary.error, undefined);
+    assert.equal(summary.visited, PEOPLE.length);
+    assert.equal(summary.lostBranches, 0);
+    assert.ok(!gotos.some((u) => u.includes('renata')), 'never restarted from the typed seed');
+    const top = Object.values(graph.people).find((p) => p.displayName === 'Braga, Helena');
+    assert.equal(top.email, undefined, 'left empty');
+    assert.equal(top.depth, 0, 'the root is the climbed person');
+    assert.ok(steps.some((s) => /the e-mail on screen|card e-mails seen: 0, rejected: 0 \(reason: none visible\)/.test(s)));
+    assert.equal(Object.values(graph.people).filter((p) => p.email).length, PEOPLE.length - 1);
+  });
+});
+
+test('crawlOrgDom startOnCurrentCard: a card that is not the named person ends the crawl with an error, never a deep link', { timeout: 60000 }, async () => {
+  const { crawlOrgDom } = await import('../core/crawlDom.js');
+  await withTeams({}, async (page) => {
+    const graph = { people: {} };
+    await climbFrom(page, CONFIG, { seedEmail: LEAF, levels: 1, graph, switchTimeoutMs: 1500 }); // card: Pacheco
+    let gotos = 0;
+    page.goto = async () => { gotos += 1; };
+    const summary = await crawlOrgDom({
+      page, config: CONFIG, graph, startOnCurrentCard: { name: 'Braga, Helena' }, seedEmail: LEAF, maxDepth: 2,
+    });
+    assert.match(summary.error, /not Braga, Helena's/);
+    assert.equal(gotos, 0);
+  });
+});
+
+test('crawlOrgDom startOnCurrentCard: with Back lost and no root e-mail, the root\'s branches are reported lost, never restarted from the typed seed', { timeout: 60000 }, async () => {
+  const { crawlOrgDom } = await import('../core/crawlDom.js');
+  await withTeams({ hideEmailFor: ['helena.braga@contoso.com'] }, async (page) => {
+    const graph = { people: {} };
+    const climbed = await climbFrom(page, CONFIG, { seedEmail: LEAF, levels: 'top', graph, switchTimeoutMs: 1500 });
+    // Teams "loses" the Back button: every time a card renders, it is gone.
+    const strip = () => document.querySelectorAll('button[aria-label="Back to previous profile"]').forEach((b) => b.remove());
+    const observer = new window.MutationObserver(strip);
+    observer.observe(document.body, { childList: true, subtree: true });
+    const gotos = [];
+    const realGoto = page.goto;
+    page.goto = async (url) => { gotos.push(url); return realGoto(url); };
+    const summary = await crawlOrgDom({
+      page, config: CONFIG, graph, startOnCurrentCard: { name: climbed.name }, seedEmail: climbed.email,
+      maxDepth: Infinity, maxPeople: 1000, full: true,
+    });
+    observer.disconnect();
+    assert.equal(summary.error, undefined);
+    assert.ok(summary.lostBranches >= 1, `lostBranches ${summary.lostBranches}`);
+    assert.ok(!gotos.some((u) => u.includes('renata')), 'never restarted from the typed seed');
+    assert.ok(!gotos.some((u) => u.includes('helena')), 'the root has no e-mail to reopen it by');
+  });
+});
+
+
+/* --- B: everything labelled on the real card is captured, per person --- */
+
+test('the real card layout (Overview only: Email, Mobile, Company, Manager, local time, a decoy address) is read in full', { timeout: 60000 }, async () => {
+  const { crawlOrgDom } = await import('../core/crawlDom.js');
+  const ME = 'me.crawler@contoso.com';
+  await withTeams({ realCardLayout: true }, async (page) => {
+    const graph = { people: {} };
+    const climbed = await climbFrom(page, CONFIG, { seedEmail: LEAF, levels: 'top', graph, switchTimeoutMs: 1500 });
+    assert.equal(climbed.email, 'helena.braga@contoso.com', 'the labelled Email, not the decoy');
+    const steps = [];
+    const summary = await crawlOrgDom({
+      page, config: CONFIG, graph, startOnCurrentCard: { name: climbed.name }, seedEmail: climbed.email,
+      ownEmails: [ME], maxDepth: 1, maxPeople: 50, full: true, onProgress: (e) => e.type === 'step' && steps.push(e.message),
+    });
+    assert.equal(summary.error, undefined);
+    const byName = (n) => Object.values(graph.people).find((p) => p.displayName === n);
+
+    const top = byName('Braga, Helena');
+    assert.equal(top.email, 'helena.braga@contoso.com');
+    assert.equal(top.phone, '+55 11 5550-0101');
+    assert.equal(top.phoneLabel, 'Mobile', 'the phone type is the label');
+    assert.equal(top.campos.Company, 'Contoso');
+    assert.equal(top.campos['Current time'], '11:42 AM');
+    assert.equal(top.campos.Manager, undefined, 'the CTO has no manager row');
+    assert.equal(top.jobTitle, 'Chief Technology Officer');
+
+    const rafael = byName('Nunes, Rafael');
+    assert.equal(rafael.email, 'rafael.nunes@contoso.com');
+    assert.equal(rafael.phone, '+55 11 5550-0102');
+    assert.equal(rafael.campos.Manager, 'Braga, Helena', 'the manager as shown');
+    assert.equal(rafael.campos.Company, 'Contoso');
+
+    // Never mixing cards, never the decoy.
+    for (const person of Object.values(graph.people)) {
+      assert.notEqual(person.email, ME);
+      assert.ok(!(person.outrosEmails ?? []).includes(ME), `${person.displayName} carries the decoy`);
+      assert.ok(!JSON.stringify(person).includes(ME), JSON.stringify(person).slice(0, 900));
+      if (person.crawledAt) {
+        const fixture = PEOPLE.find((q) => `${q.last}, ${q.first}` === person.displayName);
+        assert.equal(person.email, fixture.email, `${person.displayName} email`);
+        assert.equal(person.phone, fixture.phone, `${person.displayName} phone`);
+      }
+    }
+    assert.ok(
+      steps.some((s) => /card e-mails seen: 2, rejected: 1 \(taken from the e-mail label\)/.test(s)),
+      steps.filter((s) => /e-mail/.test(s)).join(' | '),
+    );
+  });
+});
+
+/* --- hop by hop (the nearest manager each time) and the startup retry --- */
+
+test('climb hop by hop: with a Teams where ONLY the nearest manager can be clicked, "top" still arrives', { timeout: 60000 }, async () => {
+  await withTeams({ nearestManagerOnly: true }, async (page) => {
+    const { result, steps } = await climb(page, 'top');
+    assert.equal(result.error, undefined, JSON.stringify(result));
+    assert.equal(result.email, 'helena.braga@contoso.com');
+    assert.equal(result.hops, 3);
+    assert.deepEqual(
+      steps.filter((s) => /^hop /.test(s)),
+      ['hop 1: climbing to Pacheco, Diego', 'hop 2: climbing to Nunes, Rafael', 'hop 3: climbing to Braga, Helena'],
+    );
+  });
+});
+
+test('climb hop by hop: N levels stops after N hops; a chain that ends earlier stops there with a note', { timeout: 60000 }, async () => {
+  await withTeams({ nearestManagerOnly: true }, async (page) => {
+    const { result, steps } = await climb(page, 2);
+    assert.equal(result.email, 'rafael.nunes@contoso.com');
+    assert.equal(result.hops, 2);
+    assert.deepEqual(steps.filter((s) => /^hop /.test(s)), ['hop 1 of 2: climbing to Pacheco, Diego', 'hop 2 of 2: climbing to Nunes, Rafael']);
+  });
+  await withTeams({ nearestManagerOnly: true }, async (page) => {
+    const { result, steps } = await climb(page, 3, { seedEmail: 'rafael.nunes@contoso.com' }); // only 1 manager above
+    assert.equal(result.email, 'helena.braga@contoso.com');
+    assert.equal(result.hops, 1);
+    assert.ok(steps.some((s) => /only 1 manager\(s\) above, not 3/.test(s)), steps.join(' | '));
+  });
+});
+
+test('startup: a card wiped by a late redraw of the chat is retried (deep link + card) and the climb still succeeds', { timeout: 60000 }, async () => {
+  await withTeams({}, async (page) => {
+    // Reproduces the race: the chat is re-rendered right after the first card opens, which closes it.
+    let wiped = false;
+    let seenCard = false;
+    document.addEventListener('click', (event) => {
+      if (!event.target.closest?.('[data-tid="chat-title-avatar"]') || seenCard) return;
+      seenCard = true;
+      window.dispatchEvent(new window.HashChangeEvent('hashchange'));
+    });
+    new window.MutationObserver(() => {
+      if (seenCard && !document.querySelector('dialog[open]') && !wiped) wiped = true;
+    }).observe(document.body, { childList: true, subtree: true });
+
+    const { result, steps } = await climb(page, 1);
+    assert.equal(result.error, undefined, JSON.stringify(result));
+    assert.equal(result.email, 'diego.pacheco@contoso.com');
+    if (wiped) assert.ok(steps.some((s) => /climbing: retry 1 of 3/.test(s)), `wiped but no retry: ${steps.join(' | ')}`);
   });
 });

@@ -4,6 +4,9 @@
  * it shares with the descent; nothing here touches a page.
  */
 
+/** Waits before each retry of the startup (deep link + card): the first load of a fresh tab is the slowest. */
+export const STARTUP_BACKOFF_MS = [2000, 4000, 6000];
+
 /** What the "Start from" field accepts: 0 = this person, N = N levels up, 'top'. */
 export const START_FROM_VALUES = [0, 1, 2, 3, 'top'];
 
@@ -21,30 +24,35 @@ export function resolveStartFrom(raw) {
 }
 
 /**
- * Which entry of the managers list to climb to.
+ * The next hop of the climb: ALWAYS the nearest manager, i.e. the LAST item of the
+ * managers list (Teams lists the chain top-down, ending at the direct manager).
  *
- * Teams lists the chain from the TOP of the company down to the direct manager, so
- * 'top' is the first item and N levels up is the item N from the end. A chain
- * shorter than N lands on the top, with a note so the log says why.
+ * The climb goes hop by hop instead of jumping to the Nth item: on the real tenant the
+ * nearest manager's entry switches the card reliably, other entries did not. After each
+ * hop the new card's own managers list is read, and its last item is the next hop.
  *
- * @param {Array} managers  readOrgPanel().managers, top-down
- * @param {number|'top'} levels
- * @returns {{ index: number, note?: string }}  index -1 = nobody above (already the top)
+ * @param {Array} managers  readOrgPanel().managers of the card the climb is on, top-down
+ * @param {number|'top'} levels  how many hops are wanted ('top' = until nobody is above)
+ * @param {number} [hopsDone]
+ * @returns {{ index: number, note?: string }}  index -1 = stop here (done, or nobody above)
  */
-export function pickClimbTarget(managers, levels) {
+export function pickClimbTarget(managers, levels, hopsDone = 0) {
   const list = managers ?? [];
-  if (list.length === 0) return { index: -1, note: 'nobody is listed above this person, so they are already the top of the chain' };
-  if (levels === 'top') return { index: 0 };
-
-  const n = Math.floor(Number(levels));
-  if (!Number.isFinite(n) || n < 1) return { index: -1, note: `"${levels}" is not a number of levels to climb` };
-  if (n > list.length) {
+  const wanted = levels === 'top' ? Infinity : Math.floor(Number(levels));
+  if (!(wanted >= 1)) return { index: -1, note: `"${levels}" is not a number of levels to climb` };
+  if (hopsDone >= wanted) return { index: -1 };
+  if (list.length === 0) {
     return {
-      index: 0,
-      note: `the chain has only ${list.length} manager(s) above, not ${n}; climbing to the top of it instead`,
+      index: -1,
+      note:
+        hopsDone === 0
+          ? 'nobody is listed above this person, so they are already the top of the chain'
+          : levels === 'top'
+            ? undefined
+            : `the chain has only ${hopsDone} manager(s) above, not ${wanted}; stopped at the top of it`,
     };
   }
-  return { index: list.length - n };
+  return { index: list.length - 1 };
 }
 
 /**

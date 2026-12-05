@@ -17,7 +17,8 @@ import {
   downloadPhotos,
   readOrgPanel,
   readPersonDetails,
-  pickEmail,
+  chooseEmail,
+  explainEmails,
   isSamePerson,
   classifyLines,
   mapFields,
@@ -31,7 +32,7 @@ import {
 } from './identity.js';
 import { saveGraph, upsertPerson, applyRelation } from './store.js';
 import { makeLabels } from './labels.js';
-import { pickClimbTarget } from './climb.js';
+import { pickClimbTarget, STARTUP_BACKOFF_MS } from './climb.js';
 
 /*
  * The Teams UI words (tab names, section names, button texts) come from
@@ -624,7 +625,7 @@ async function findButton(page, person, step, L = LEGACY) {
  * e-mail, phone and the rest. Returns to the Organização tab when done.
  */
 async function collectDetails(page, step, returnToOrgTab = true, expectedName = undefined, L = LEGACY) {
-  const gathered = { emails: new Set(), phones: new Set(), lines: [], fields: {} };
+  const gathered = { emails: new Set(), labeled: new Set(), labeledAnywhere: new Set(), phones: new Set(), lines: [], fields: {} };
   // Who the card claimed to be, so the caller can check it is really the person
   // asked for. Without it, a card that did not change went unnoticed.
   let nameOnCard;
@@ -662,6 +663,8 @@ async function collectDetails(page, step, returnToOrgTab = true, expectedName = 
     if (!details) continue;
 
     for (const email of details.emails) gathered.emails.add(email);
+    for (const email of details.labeledEmails ?? []) gathered.labeled.add(email);
+    for (const email of details.labeledEmailsAnywhere ?? []) gathered.labeledAnywhere.add(email);
     for (const tel of details.phones) gathered.phones.add(tel);
     gathered.lines.push(...details.lines);
     Object.assign(gathered.fields, details.fields ?? {});
@@ -676,6 +679,8 @@ async function collectDetails(page, step, returnToOrgTab = true, expectedName = 
     name: nameOnCard,
     scope: scope ?? 'card',
     emails: [...gathered.emails],
+    labeledEmails: [...gathered.labeled],
+    labeledEmailsAnywhere: [...gathered.labeledAnywhere],
     phones: [...gathered.phones],
     lines: gathered.lines,
     fields: gathered.fields,
@@ -866,6 +871,44 @@ async function collectPhotos(page, graph, reading, step, focusKey) {
   return n;
 }
 
+/**
+ * Reads the Organization panel until a person is in focus, re-opening the Organization tab
+ * before every read (a switch or a redraw can leave the card on Overview). Time-based.
+ */
+async function readFocusWithin(page, L, waitMs, shouldStop = () => false) {
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    await ensureOrgTab(page, L);
+    const reading = await page.evaluate(readOrgPanel, L.panel).catch(() => undefined);
+    if (reading?.focus) return reading;
+    if (shouldStop() || Date.now() >= deadline) return undefined;
+    await page.waitForTimeout(300);
+  }
+}
+
+/**
+ * Startup of the climb: the deep link, the card and the person in focus, retried as a unit up
+ * to three times (waiting 2 s, 4 s, 6 s) before giving up. Every retry is a step.
+ * @returns {Promise<{ reading?: object, cardOpened: boolean, stopped?: boolean }>}
+ */
+async function openStartingCard(page, config, { email, step, memory, shouldStop, label, backoffMs = STARTUP_BACKOFF_MS, focusWaitMs = 8000 }) {
+  const L = labelsOf(config);
+  let cardOpened = false;
+  for (let attempt = 0; attempt <= backoffMs.length; attempt++) {
+    if (attempt > 0) {
+      step(`   ${label}: retry ${attempt} of ${backoffMs.length} in ${backoffMs[attempt - 1] / 1000}s (the card did not come up)`);
+      await page.waitForTimeout(backoffMs[attempt - 1]);
+    }
+    if (shouldStop()) return { cardOpened, stopped: true };
+    step(`${label}: opening the chat with ${email}`);
+    if (!(await openByEmail(page, config, email, step, memory))) continue;
+    cardOpened = true;
+    const reading = await readFocusWithin(page, L, focusWaitMs, shouldStop);
+    if (reading) return { reading, cardOpened };
+  }
+  return { cardOpened };
+}
+
 /** Is the Organization tab showing `name` in focus? (Module-level twin of crawlOrgDom's focusIs.) */
 async function focusNameIs(page, L, name) {
   if (!(await ensureOrgTab(page, L))) return false;
@@ -890,12 +933,18 @@ async function focusNameIs(page, L, name) {
  * @param {number|'top'} options.levels   1, 2, 3... levels up, or 'top' of the chain
  * @param {object} [options.graph]        every manager seen is recorded here, as in the crawl
  * @param {number} [options.switchTimeoutMs]  how long a click gets to switch the card (12 s)
- * @returns {Promise<{email:string,name:string,chain:string[],note?:string}|{error:string}|{stopped:true}>}
+ * @param {number[]} [options.startupBackoffMs]  waits before each startup retry (2 s, 4 s, 6 s)
+ * @param {number} [options.focusWaitMs]  how long to wait for the person in focus per startup attempt (8 s)
+ * @returns {Promise<{email?:string,emailReason?:string,name:string,chain:string[],note?:string}|{error:string}|{stopped:true}>}
+ *   The e-mail is optional: the crawl starts on the open card (startOnCurrentCard), not by deep link.
  */
 export async function climbFrom(
   page,
   config,
-  { seedEmail, levels = 'top', graph, onProgress = () => {}, shouldStop = () => false, switchTimeoutMs = 12_000 } = {},
+  {
+    seedEmail, levels = 'top', graph, onProgress = () => {}, shouldStop = () => false, switchTimeoutMs = 12_000,
+    startupBackoffMs, focusWaitMs,
+  } = {},
 ) {
   const step = (message) => onProgress({ type: 'step', message });
   const L = labelsOf(config);
@@ -904,74 +953,129 @@ export async function climbFrom(
   });
   const memory = { winner: undefined, stats: new Map() };
   const record = (reading, focusKey) => {
-    if (graph?.people && reading?.focus) recordReading(graph, reading, focusKey);
+    if (graph?.people && reading?.focus) {
+      recordReading(graph, reading, focusKey);
+      // Saved at once: a climb that fails later must still leave the chain it read.
+      saveGraph(graph);
+    }
   };
 
   if (!seedEmail?.includes('@')) return fail('open the starting person', `"${seedEmail}" is not an e-mail`);
   if (shouldStop()) return { stopped: true };
 
-  step(`climbing: opening the chat with ${seedEmail}`);
-  if (!(await openByEmail(page, config, seedEmail, step, memory))) {
-    return fail("open the starting person's card", 'the chat or the profile card did not open (check that the e-mail exists in the tenant)');
+  // Deep link + card + the person in focus, as ONE unit that is retried (startup is where
+  // a fresh tab is slowest: the chat header or the card can come up late or get redrawn).
+  const startup = await openStartingCard(page, config, {
+    email: seedEmail, step, memory, shouldStop, label: 'climbing', backoffMs: startupBackoffMs, focusWaitMs,
+  });
+  if (startup.stopped) return { stopped: true };
+  if (!startup.reading) {
+    return fail(
+      startup.cardOpened ? 'read the managers' : "open the starting person's card",
+      startup.cardOpened
+        ? 'the Organization tab shows nobody in focus'
+        : 'the chat or the profile card did not open (check that the e-mail exists in the tenant)',
+    );
   }
-  if (shouldStop()) return { stopped: true };
-
-  await expandLists(page, () => {}, L);
-  const seedReading = await page.evaluate(readOrgPanel, L.panel).catch(() => undefined);
-  if (!seedReading?.focus) return fail('read the managers', 'the Organization tab shows nobody in focus');
+  const seedReading = startup.reading;
   record(seedReading, keyOf(seedReading.focus.name));
 
-  const managers = seedReading.managers ?? [];
-  const picked = pickClimbTarget(managers, levels);
-  if (picked.note) step(`   ${picked.note}`);
-  const chain = managers.map((m) => m.name);
+  const chain = (seedReading.managers ?? []).map((m) => m.name);
   step(`   managers above ${seedReading.focus.name}, top-down: ${chain.length ? chain.join(' > ') : 'none'}`);
 
-  if (picked.index < 0) {
+  /**
+   * One hop: click the nearest manager of the card on screen, verify by name that the card
+   * switched (a switch can land on another tab: focusNameIs re-opens the Organization tab),
+   * once more after escalating. Resolves true when the card now shows `target`.
+   */
+  const hopTo = async (target) => {
+    let landed = false;
+    for (let attempt = 0; attempt < 2 && !landed; attempt++) {
+      if (shouldStop()) return false;
+      if (attempt === 1 && !(await escalateClicks(page, step))) break;
+      await ensureOrgTab(page, L);
+      const button = await findButton(page, target, step, L);
+      if (!button) break;
+      const before = await page.evaluate(FOCUS_IN_PAGE, L.focus).catch(() => null);
+      await button.click({ timeout: 8000 }).catch(() => {});
+      await waitForFocusChange(page, before, switchTimeoutMs, L);
+      landed = await focusNameIs(page, L, target.name);
+      if (!landed && attempt === 0) step(`   the card did not switch to ${target.name}`);
+    }
+    return landed;
+  };
+
+  /** The panel of the card on screen. An empty managers list is read once more: it may still be drawing. */
+  const readSettled = async () => {
+    await ensureOrgTab(page, L);
+    let reading = await page.evaluate(readOrgPanel, L.panel).catch(() => undefined);
+    if (reading?.focus && !(reading.managers ?? []).length) {
+      await page.waitForTimeout(1000);
+      await ensureOrgTab(page, L);
+      const again = await page.evaluate(readOrgPanel, L.panel).catch(() => undefined);
+      if (again?.focus) reading = again;
+    }
+    return reading;
+  };
+
+  // Hop by hop: always the nearest manager (the last item of the list), then read THAT card.
+  let reading = seedReading;
+  let target = { name: seedReading.focus.name };
+  let hops = 0;
+  const wanted = levels === 'top' ? Infinity : levels;
+  for (;;) {
+    const picked = pickClimbTarget(reading.managers, levels, hops);
+    if (picked.note) step(`   ${picked.note}`);
+    if (picked.index < 0) break;
+    const next = reading.managers[picked.index];
+    if (!next.openLabel && !next.openSelector) {
+      return fail("open the manager's card", `hop ${hops + 1}: ${next.name} has no clickable entry in the managers list`);
+    }
+    step(`hop ${hops + 1}${wanted === Infinity ? '' : ` of ${wanted}`}: climbing to ${next.name}`);
+    if (!(await hopTo(next))) {
+      if (shouldStop()) return { stopped: true };
+      return fail(
+        "open the manager's card",
+        `hop ${hops + 1}: the card never switched to ${next.name}, even after trying trusted clicks`,
+      );
+    }
+    hops += 1;
+    target = next;
+    reading = (await readSettled()) ?? reading;
+    if (reading.focus) record(reading, keyOf(reading.focus.name));
+  }
+
+  if (hops === 0) {
     // Already the top (or nothing to climb): the crawl simply starts at the seed.
-    return { email: seedEmail, name: seedReading.focus.name, chain, note: picked.note };
+    return { email: seedEmail, name: seedReading.focus.name, chain, hops };
   }
 
-  const target = managers[picked.index];
-  if (!target.openLabel && !target.openSelector) {
-    return fail('open the manager\'s card', `${target.name} has no clickable entry in the managers list`);
-  }
-  step(`climbing to ${target.name}`);
-
-  // Click, verify that the card really changed to the target, once more after escalating.
-  let landed = false;
-  for (let attempt = 0; attempt < 2 && !landed; attempt++) {
-    if (shouldStop()) return { stopped: true };
-    if (attempt === 1 && !(await escalateClicks(page, step))) break;
-    const button = await findButton(page, target, step, L);
-    if (!button) break;
-    const before = await page.evaluate(FOCUS_IN_PAGE, L.focus).catch(() => null);
-    await button.click({ timeout: 8000 }).catch(() => {});
-    await waitForFocusChange(page, before, switchTimeoutMs, L);
-    landed = await focusNameIs(page, L, target.name);
-    if (!landed && attempt === 0) step(`   the card did not switch to ${target.name}`);
-  }
-  if (!landed) {
-    return fail("open the manager's card", `the card never switched to ${target.name}, even after trying trusted clicks`);
-  }
-
-  const topReading = await page.evaluate(readOrgPanel, L.panel).catch(() => undefined);
-  if (topReading?.focus) record(topReading, keyOf(topReading.focus.name));
-
-  // The e-mail comes from the card itself. A card that still shows somebody else, or
-  // an address that does not look like the person's, is tried once more after escalating.
+  // The e-mail comes from the card itself. It is NOT needed to descend (the crawl starts
+  // on the open card); it only lets a lost "back" be recovered by deep link. A card that
+  // still shows somebody else, or an address that does not look like the person's, is
+  // tried once more after escalating, then left unconfirmed with the reason.
   let email;
+  let emailReason;
   for (let attempt = 0; attempt < 2 && !email; attempt++) {
     if (shouldStop()) return { stopped: true };
     if (attempt === 1) await escalateClicks(page, step);
     const details = await collectDetails(page, step, false, target.name, L).catch(() => undefined);
-    const matches = details && (!details.name || isSamePerson(target.name, details.name));
-    email = matches ? pickEmail(target.name, details.emails) : undefined;
-    if (!email) step(`   could not confirm ${target.name}'s e-mail${attempt === 0 ? '; trying once more' : ''}`);
+    if (details && details.name && !isSamePerson(target.name, details.name)) {
+      emailReason = 'the card shows somebody else';
+      continue;
+    }
+    email = details ? chooseEmail(target.name, details, { own: [seedEmail] }).email : undefined;
+    if (!email) {
+      const why = explainEmails(target.name, details ?? {}, { own: [seedEmail] });
+      emailReason = why.reason ?? 'none visible';
+      if (attempt === 1) step(`   ${why.line}`);
+    }
   }
-  if (!email) return fail('read the manager\'s e-mail', `${target.name}'s card shows no e-mail that can be confirmed as theirs`);
+  if (!email) {
+    step(`   could not confirm ${target.name}'s e-mail (${emailReason}); the crawl starts on the open card without it`);
+  }
 
-  return { email, name: target.name, chain, note: picked.note };
+  return { email, emailReason: email ? undefined : emailReason, name: target.name, chain, hops };
 }
 
 /**
@@ -987,6 +1091,9 @@ export async function crawlOrgDom({
   config,
   graph,
   seedEmail,
+  ownEmails,
+  startOnCurrentCard,
+  startupBackoffMs = STARTUP_BACKOFF_MS,
   maxDepth = 1,
   maxPeople = 50,
   full = false,
@@ -1071,47 +1178,83 @@ export async function crawlOrgDom({
     return true;
   };
 
+  // E-mail that can reopen the root by deep link (recovery when "back" is lost).
+  // Known up front, or learned from the root's own card; with none, a lost branch is
+  // reported instead of restarted from somebody else.
+  let rootEmail = seedEmail?.includes('@') ? seedEmail : undefined;
+
   // The traversal enters through the deep link, which only accepts an e-mail. A
   // name resolved to an internal identifier is no use here, so better say so
-  // plainly.
-  if (!seedEmail?.includes('@')) {
+  // plainly. (Not needed when the crawl starts on the card already open.)
+  if (!startOnCurrentCard?.name && !seedEmail?.includes('@')) {
     return {
       error: `"${seedEmail}" is not an e-mail. The crawl starts from a chat deep link, which requires the person's full e-mail.`,
     };
   }
 
   const startT = Date.now();
-  step(`opening the chat with ${seedEmail}`);
-  await page.goto(await deepLink(page, config, seedEmail), {
-    waitUntil: 'domcontentloaded',
-    timeout: 45_000,
-  });
-  // Ready when the chat header exists, not after a fixed 4s.
-  await page
-    .locator('[data-tid="chat-title"], [data-tid="chat-title-avatar"], [data-tid^="participant-"]')
-    .first()
-    .waitFor({ state: 'visible', timeout: 30_000 })
-    .catch(() => {});
-
-  if (!(await chatIsOpen(page))) {
-    return {
-      error: `the chat with ${seedEmail} did not open. Check that the e-mail exists in the tenant: the deep link does not complain about a nonexistent e-mail, it just loads nothing.`,
-    };
-  }
-
-  if (!(await openProfileCard(page, config, step, cardState))) {
-    const candidates = await inspectHeader(page);
-    step('no strategy opened the card. Clickable elements at the top of the screen:');
-    for (const c of candidates.slice(0, 18)) {
-      step(`   <${c.tag}> data-tid=${c.tid ?? '-'} aria-label=${c.label ?? '-'}`);
+  if (startOnCurrentCard?.name) {
+    // Started from a climb: the card already shows the root. No deep link, no chat check,
+    // no card opening; confirm who is on it, make sure the Organization tab is up.
+    step(`starting on the open card of ${startOnCurrentCard.name}`);
+    if (!(await focusNameIs(page, L, startOnCurrentCard.name))) {
+      return {
+        error: `the card on screen is not ${startOnCurrentCard.name}'s, so the crawl did not start (it never falls back to the typed e-mail, that would restart from the wrong person).`,
+      };
     }
-    // If Teams runs in a language the labels do not cover, the org tab is on
-    // screen under another name: this line is what to copy into the editor.
-    step(`   ${await labelDiagnostics(page, L)}`);
-    return {
-      error: 'could not open the profile card. The list above shows what was clickable: the right trigger is among them. If your Teams is not in English or Portuguese, the tab names in the "labels tried" line are what to add under Advanced: Teams language and labels.',
-      candidates,
-    };
+  } else {
+    // Deep link + chat + card, retried as a unit (waiting 2 s, 4 s, 6 s): a fresh tab is
+    // slowest on its first load, and a card opened too early can be redrawn away.
+    let failure;
+    for (let attempt = 0; attempt <= startupBackoffMs.length; attempt++) {
+      if (attempt > 0) {
+        step(`   retry ${attempt} of ${startupBackoffMs.length} in ${startupBackoffMs[attempt - 1] / 1000}s (${failure})`);
+        await page.waitForTimeout(startupBackoffMs[attempt - 1]);
+        if (shouldStop()) break;
+      }
+      step(`opening the chat with ${seedEmail}`);
+      await page.goto(await deepLink(page, config, seedEmail), {
+        waitUntil: 'domcontentloaded',
+        timeout: 45_000,
+      });
+      // Ready when the chat header exists, not after a fixed 4s.
+      await page
+        .locator('[data-tid="chat-title"], [data-tid="chat-title-avatar"], [data-tid^="participant-"]')
+        .first()
+        .waitFor({ state: 'visible', timeout: attempt === 0 ? 30_000 : 15_000 })
+        .catch(() => {});
+
+      if (!(await chatIsOpen(page))) {
+        failure = 'chat did not open';
+        continue;
+      }
+      if (!(await openProfileCard(page, config, step, cardState))) {
+        failure = 'card did not open';
+        continue;
+      }
+      failure = undefined;
+      break;
+    }
+
+    if (failure === 'chat did not open') {
+      return {
+        error: `the chat with ${seedEmail} did not open. Check that the e-mail exists in the tenant: the deep link does not complain about a nonexistent e-mail, it just loads nothing.`,
+      };
+    }
+    if (failure) {
+      const candidates = await inspectHeader(page);
+      step('no strategy opened the card. Clickable elements at the top of the screen:');
+      for (const c of candidates.slice(0, 18)) {
+        step(`   <${c.tag}> data-tid=${c.tid ?? '-'} aria-label=${c.label ?? '-'}`);
+      }
+      // If Teams runs in a language the labels do not cover, the org tab is on
+      // screen under another name: this line is what to copy into the editor.
+      step(`   ${await labelDiagnostics(page, L)}`);
+      return {
+        error: 'could not open the profile card. The list above shows what was clickable: the right trigger is among them. If your Teams is not in English or Portuguese, the tab names in the "labels tried" line are what to add under Advanced: Teams language and labels.',
+        candidates,
+      };
+    }
   }
 
   timing.start = Date.now() - startT;
@@ -1132,11 +1275,12 @@ export async function crawlOrgDom({
    * itself is reached again, so only the hop that failed is paid for.
    */
   async function returnTo(path) {
-    for (const anchor of recoveryAnchors(path)) {
+    // The root can only be reopened by deep link if its e-mail is known.
+    for (const anchor of recoveryAnchors(path).filter((a) => a !== 0 || rootEmail)) {
       if (shouldStop()) return false;
       const opened =
         anchor === 0
-          ? await reopenSeed(page, config, seedEmail, step, cardState, seedFocus)
+          ? await reopenSeed(page, config, rootEmail, step, cardState, seedFocus)
           : await openByEmail(page, config, path[anchor].email, step, cardState);
       if (!opened || !(await focusIs(path[anchor].name))) {
         step(`   could not reopen ${path[anchor].name}'s card${anchor ? '; trying further up' : ''}`);
@@ -1243,7 +1387,8 @@ export async function crawlOrgDom({
 
     const fromCard = details ? mapFields(details.fields, L.src) : undefined;
     const fromLines = details ? classifyLines(details.lines, reading.focus.name, L.src) : undefined;
-    const email = details ? pickEmail(reading.focus.name, details.emails) : undefined;
+    const own = ownEmails ?? [seedEmail];
+    const email = details ? chooseEmail(reading.focus.name, details, { own }).email : undefined;
 
     // An empty field with a reason on screen is worth more than a field filled
     // with someone else's address. We only say so when there was an e-mail and
@@ -1251,6 +1396,10 @@ export async function crawlOrgDom({
     if (details && !email && details.emails.length) {
       step(`   the e-mail on screen does not look like ${reading.focus.name}'s; left it blank`);
     }
+    if (details && (!email || details.emails.length > 1)) {
+      step(`   ${explainEmails(reading.focus.name, details, { own }).line}`);
+    }
+    if (depth === 0 && !rootEmail && email) rootEmail = email;
 
     const identity = resolveIdentity(graph, { name: reading.focus.name, email });
     const key = identity.key;
@@ -1314,7 +1463,10 @@ export async function crawlOrgDom({
         jobTitle: fromCard.jobTitle ?? reading.focus.jobTitle ?? fromLines.jobTitle,
         department: fromCard.department ?? fromLines.department,
         officeLocation: fromCard.officeLocation ?? fromLines.officeLocation,
-        outrosEmails: details.emails.length > 1 ? details.emails : undefined,
+        // Unlabelled addresses seen around the card are NOT stored: some tenants show the
+        // signed-in user's address on every card, and the extension cannot always know who
+        // that is (live e2e caught it on the climbed person's record). An address under a
+        // label of this card is kept: the e-mail itself, or a labelled one in `campos`.
         // Everything the card shows that has no field of its own goes here.
         campos: Object.keys(fromCard.extras).length ? fromCard.extras : undefined,
       });
@@ -1355,7 +1507,7 @@ export async function crawlOrgDom({
     // lets the deep link reopen it directly; an earlier crawl's counts too.
     const here = {
       name: reading.focus.name,
-      email: depth === 0 ? seedEmail : (email ?? graph.people[key]?.email),
+      email: depth === 0 ? (rootEmail ?? email) : (email ?? graph.people[key]?.email),
       report: openedBy,
     };
     const path = [...trail, here];

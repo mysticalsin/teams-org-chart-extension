@@ -346,7 +346,8 @@ export const readPersonDetails = (arg = null) => {
 
   for (let i = 0; i < leaves.length - 1; i++) {
     const possibleLabel = leaves[i].replace(/:$/, '');
-    if (possibleLabel.length > 40 || !LABELS.test(possibleLabel)) continue;
+    // A clock reading is never a label ("11:42 AM - Your local time" matches "local").
+    if (possibleLabel.length > 40 || /\d{1,2}:\d{2}/.test(possibleLabel) || !LABELS.test(possibleLabel)) continue;
 
     const value = leaves[i + 1];
     // The next one also being a label means this one had no visible value.
@@ -361,15 +362,32 @@ export const readPersonDetails = (arg = null) => {
   const belowName = nameIndex >= 0 ? texts.slice(nameIndex + 1, nameIndex + 5) : [];
 
   // A phone can also come from a label/value pair ("Telefone comercial").
+  // The e-mails that sit UNDER an e-mail label of the card: the card's own statement of
+  // whose address it is, as opposed to any address that merely appears in the text.
+  const labeledEmails = [];
   for (const [label, value] of Object.entries(fields)) {
-    if (PHONE_LABEL.test(label) && PHONE_REGEX.test(value)) phones.add(value);
-    if (EMAIL_LABEL.test(label) && value.includes('@')) emails.add(value.toLowerCase());
+    // match(), not test(): PHONE_REGEX is global, and test() would remember lastIndex.
+    if (PHONE_LABEL.test(label) && (value.match(PHONE_REGEX) ?? []).length) phones.add(value);
+    if (EMAIL_LABEL.test(label)) {
+      for (const found of value.match(EMAIL_REGEX) ?? []) {
+        emails.add(found.toLowerCase());
+        if (!labeledEmails.includes(found.toLowerCase())) labeledEmails.push(found.toLowerCase());
+      }
+    }
   }
+
+  // "11:42 AM - Your local time": a line, not a label/value pair, so it is kept as a field
+  // of its own. Not named "Local time": that would match the office label ("local").
+  const timeLine = texts.find((t) => t.length < 60 && /local time|hora local|heure locale/i.test(t));
+  if (timeLine && !fields['Current time']) fields['Current time'] = timeLine.replace(/\s*[-\u2013\u2014]\s*(your\s+)?(local time|hora local|heure locale).*$/i, '').trim() || timeLine;
 
   return {
     name: title || undefined,
     lines: belowName,
     emails: [...emails],
+    // Only trusted as authoritative when the card itself was identified (scope 'card').
+    labeledEmails: insideCard ? labeledEmails : [],
+    labeledEmailsAnywhere: labeledEmails,
     phones: [...phones],
     fields,
     texts: texts.slice(0, 80),
@@ -454,18 +472,27 @@ export const visiblePanel = (arg) => {
  * Namesakes become a single person -- a real limitation of this approach,
  * recorded here on purpose.
  */
+// Letters NFD does not decompose: a Vietnamese "đ" or a Nordic "ø" sit in the
+// address as plain "d" and "o", and left alone they split the name in two.
+const FOLD = { 'đ': 'd', 'ø': 'o', 'ł': 'l', 'ß': 'ss', 'æ': 'ae', 'œ': 'oe', 'ð': 'd', 'þ': 'th' };
 const stripAccents = (t) =>
   (t || '')
     .normalize('NFD')
     .replace(/\p{Diacritic}/gu, '')
-    .toLowerCase();
+    .toLowerCase()
+    .replace(/[đøłßæœðþ]/g, (c) => FOLD[c]);
 
 /** Parts of the name worth comparing: no punctuation, initials or "(Externo)". */
-const nameParts = (name) =>
-  stripAccents(name)
+const nameParts = (name) => {
+  const words = stripAccents(name)
     .replace(/\([^)]*\)/g, ' ')
     .split(/[^a-z]+/)
-    .filter((p) => p.length > 2);
+    .filter(Boolean);
+  const long = words.filter((p) => p.length > 2);
+  // A name made only of short words ("Li Wu") has nothing left otherwise, and
+  // would never match any address.
+  return long.length ? long : words.filter((p) => p.length > 1);
+};
 
 /**
  * Which of the on-screen e-mails is the person in focus's?
@@ -497,6 +524,63 @@ export function pickEmail(name, emails = []) {
     }
   }
   return bestScore > 0 ? best : undefined;
+}
+
+/**
+ * The address to take from a card already verified (by name) to be `name`'s.
+ *
+ * 1. A value under an e-mail LABEL inside the card is authoritative: Teams states it, so
+ *    it is taken even when the local part does not resemble the name (nicknames, aliases).
+ *    The only exception is the signed-in user's own address on somebody else's card.
+ * 2. Otherwise, any address on the card whose local part resembles the name (pickEmail).
+ *    A loose address never overrides a labelled one.
+ * When the card could not be identified (scope 'document') a label is not enough on its own:
+ * it counts if it resembles the name or is the only labelled address.
+ *
+ * @param {{ emails?: string[], labeledEmails?: string[], labeledEmailsAnywhere?: string[], scope?: string }} details
+ * @param {{ own?: string[] }} options  addresses of the signed-in user, when known
+ * @returns {{ email: string|undefined, source: 'label'|'name'|undefined }}
+ */
+export function chooseEmail(name, details, { own = [] } = {}) {
+  const mine = new Set(own.filter(Boolean).map((e) => e.toLowerCase()));
+  const resembles = (e) => pickEmail(name, [e]) !== undefined;
+  const usable = (list) => (list ?? []).filter((e) => !mine.has(e.toLowerCase()) || resembles(e));
+
+  const cardLabeled = usable(details?.labeledEmails);
+  if (cardLabeled.length) return { email: cardLabeled[0], source: 'label' };
+
+  const anywhere = usable(details?.labeledEmailsAnywhere);
+  const guess = anywhere.find(resembles) ?? (anywhere.length === 1 ? anywhere[0] : undefined);
+  if (guess) return { email: guess, source: 'label' };
+
+  const email = pickEmail(name, details?.emails ?? []);
+  return { email, source: email ? 'name' : undefined };
+}
+
+/**
+ * Why no e-mail was taken from the card (or how one was), as COUNTS and a reason code
+ * only: the log is pasted around, and an address never goes into it.
+ *
+ * @param {string[]|object} source  the card's details, or just its e-mails
+ * @param {string[]} options.own   addresses of whoever is signed in / typed the seed, if known
+ * @returns {{ seen: number, rejected: number, reason: string|undefined, source?: string, line: string }}
+ */
+export function explainEmails(name, source = [], { own = [] } = {}) {
+  const details = Array.isArray(source) ? { emails: source } : source ?? {};
+  const emails = details.emails ?? [];
+  const seen = emails.length;
+  const mine = new Set(own.filter(Boolean).map((e) => e.toLowerCase()));
+  const chosen = chooseEmail(name, details, { own });
+  const rejected = chosen.email ? seen - 1 : seen;
+  let reason;
+  if (!seen) reason = 'none visible';
+  else if (!chosen.email) {
+    reason = emails.every((e) => mine.has(e.toLowerCase()))
+      ? 'belongs to the signed-in user'
+      : 'local part does not match the name';
+  }
+  const tail = reason ? ` (reason: ${reason})` : chosen.source === 'label' ? ' (taken from the e-mail label)' : '';
+  return { seen, rejected, reason, source: chosen.source, line: `card e-mails seen: ${seen}, rejected: ${rejected}${tail}` };
 }
 
 /**

@@ -14,7 +14,11 @@
  *
  * State lives in JS, keyed by e-mail. window.__FIXTURE = { people, peers, me, options } is set by index.js.
  * Options: trustedCardOnly (the avatar ignores synthetic clicks), managersTrustedOnly (the entries of the
- * Managers list switch the card like any other, but ignore synthetic clicks: the real tenant), delayMs (render delay), and the
+ * Managers list switch the card like any other, but ignore synthetic clicks: the real tenant), nearestManagerOnly (only the LAST entry of the Managers list, the direct manager, switches the card;
+ * the others ignore any click, trusted or not), hideEmailFor
+ * (list of e-mails whose card shows NO e-mail row, as a real card may), realCardLayout (the real
+ * tenant's card: ONE field tab, Overview, with labelled Email / Mobile / Company / Manager rows and a
+ * local-time line, no Contact tab, and the signed-in user's address as a decoy inside the card), delayMs (render delay), and the
  * optional realism knobs loadMs (deep-link load), switchMs (profile switch), tabMs (card tab click).
  * options.org === 'large' is resolved by index.js (it picks which cast goes into window.__FIXTURE).
  * options.lang === 'fr' renders the UI words in French (default: English), to test that the crawler's
@@ -37,12 +41,14 @@
       view: 'View profile of ', back: 'Back to previous profile', moreFor: 'Show more people working with ',
       more: 'Show more', overview: 'Overview', contact: 'Contact', organization: 'Organization',
       present: 'Available', email: 'Email', phone: 'Work phone', office: 'Office', department: 'Department',
+      mobile: 'Mobile', company: 'Company', manager: 'Manager', localTime: 'Your local time', signedIn: 'Signed in as ',
     },
     fr: {
       managers: 'Responsables', focus: 'Personne en focus', reports: 'Subordonn\u00e9s directs', peers: 'Travaille avec',
       view: 'Afficher le profil de ', back: 'Revenir au profil pr\u00e9c\u00e9dent', moreFor: 'Afficher plus de personnes travaillant avec ',
       more: 'Afficher plus', overview: "Vue d'ensemble", contact: 'Contact', organization: 'Organisation',
       present: 'Disponible', email: 'E-mail', phone: 'T\u00e9l\u00e9phone professionnel', office: 'Bureau', department: 'Service',
+      mobile: 'Mobile', company: 'Soci\u00e9t\u00e9', manager: 'Responsable', localTime: 'Heure locale', signedIn: 'Connect\u00e9 en tant que ',
     },
   };
   var T = WORDS[options.lang] || WORDS.en;
@@ -167,7 +173,7 @@
     return el('div', { class: 'row' }, [el('span', { text: label }), v]);
   }
 
-  function personItem(person, kind) {
+  function personItem(person, kind, nearest) {
     var button = el('button', { 'aria-label': T.view + shown(person), type: 'button' });
     button.addEventListener('click', function (event) {
       // Entries of the Managers list are clickable like the direct reports (they switch the card to
@@ -175,6 +181,7 @@
       var prefix = kind === 'manager' ? 'manager' : 'view';
       tell(prefix + (event.isTrusted ? '-trusted' : '-synthetic'));
       if (kind === 'manager' && options.managersTrustedOnly && !event.isTrusted) return;
+      if (kind === 'manager' && options.nearestManagerOnly && !nearest) { tell('manager-ignored'); return; }
       pushProfile(person.email);
     });
     return el('li', { 'data-email': person.email }, [
@@ -193,7 +200,7 @@
     var person = byEmail[email];
     var out = [];
     var managers = chainOf(email);
-    if (managers.length) out.push(section(T.managers, [el('ul', {}, managers.map(function (m) { return personItem(m, 'manager'); }))]));
+    if (managers.length) out.push(section(T.managers, [el('ul', {}, managers.map(function (m, i) { return personItem(m, 'manager', i === managers.length - 1); }))]));
     out.push(
       el('section', { 'aria-label': T.focus }, [
         el('span', { class: 'avatar', role: 'img', 'aria-label': shown(person), text: initials(person) }),
@@ -214,10 +221,25 @@
 
   function panelFor(email) {
     var person = byEmail[email];
+    var hide = (options.hideEmailFor || []).indexOf(email) >= 0;
+    var emailRow = function () { return hide ? null : kv(T.email, person.email, 'mailto:' + person.email); };
+    if (options.realCardLayout && tab !== 'organization') {
+      var boss = person.manager && byEmail[person.manager];
+      return [
+        el('div', { text: person.title }),
+        emailRow(),
+        kv(T.mobile, person.phone),
+        kv(T.company, 'Contoso'),
+        boss ? kv(T.manager, shown(boss)) : null,
+        el('div', { text: '11:42 AM - ' + T.localTime }),
+        // The decoy: the signed-in user's address, inside the card, NOT under a label.
+        el('div', { text: T.signedIn + F.me }),
+      ];
+    }
     if (tab === 'organization') return orgPanel(email);
     if (tab === 'contact') {
       return [
-        kv(T.email, person.email, 'mailto:' + person.email),
+        emailRow(),
         kv(T.phone, person.phone, 'tel:' + person.phone.replace(/[^+\d]/g, '')),
         kv(T.office, person.office),
       ];
@@ -225,11 +247,13 @@
     return [
       el('div', { text: person.title }),
       kv(T.department, person.dept),
-      kv(T.email, person.email, 'mailto:' + person.email),
+      emailRow(),
     ];
   }
 
-  var TABS = [['overview', T.overview], ['contact', T.contact], ['organization', T.organization]];
+  var TABS = options.realCardLayout
+    ? [['overview', T.overview], ['organization', T.organization]]
+    : [['overview', T.overview], ['contact', T.contact], ['organization', T.organization]];
 
   function renderCard() {
     host.textContent = '';
@@ -267,7 +291,7 @@
 
     function fillPanel() {
       panel.textContent = '';
-      panelFor(email).forEach(function (n) { panel.appendChild(n); });
+      panelFor(email).forEach(function (n) { if (n) panel.appendChild(n); });
     }
     fillPanel();
     host.appendChild(dialog);
