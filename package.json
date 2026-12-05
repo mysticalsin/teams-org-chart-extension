@@ -11,7 +11,8 @@
     "test:e2e": "node --test e2e/*.test.js",
     "package": "node scripts/package.js",
     "test:package": "node --test test/package.test.js",
-    "test:e2e:packaged": "npm run package && TOC_E2E_EXTENSION_DIR=dist/teams-org-chart-extension-v0.4.0 node --test e2e/*.test.js"
+    "test:e2e:packaged": "npm run package && TOC_E2E_EXTENSION_DIR=dist/teams-org-chart-extension-v0.4.0 node --test e2e/*.test.js",
+    "live": "npm run package && node scripts/live-run.mjs"
   },
   "devDependencies": {
     "jsdom": "^26.1.0",
