@@ -31,6 +31,7 @@ import {
 } from './identity.js';
 import { saveGraph, upsertPerson, applyRelation } from './store.js';
 import { makeLabels } from './labels.js';
+import { pickClimbTarget } from './climb.js';
 
 /*
  * The Teams UI words (tab names, section names, button texts) come from
@@ -682,6 +683,31 @@ async function collectDetails(page, step, returnToOrgTab = true, expectedName = 
 }
 
 /**
+ * collectDetails plus the check that the card read is the person asked for.
+ *
+ * A card that still shows somebody else (a synthetic click that Teams ignored, as
+ * on the real tenant: "the open card was <seed>'s, not <manager>'s") is a VERIFIED
+ * failure, like a profile switch that never happens: escalate to trusted clicks
+ * and read once more. Only one retry. If the card is still wrong, or there is no
+ * way to escalate, the data is dropped rather than written into the wrong person.
+ *
+ * `collect` and `escalate` are injected so the policy runs without a page.
+ */
+export async function collectVerified({ collect, expectedName, escalate, step }) {
+  const wrongCard = (d) => Boolean(d?.name) && !isSamePerson(expectedName, d.name);
+  let details = await collect();
+  if (wrongCard(details)) {
+    step(`   the open card was ${details.name}'s, not ${expectedName}'s`);
+    if (await escalate()) details = await collect();
+  }
+  if (wrongCard(details)) {
+    step(`   the open card was ${details.name}'s, not ${expectedName}'s; ignored that data`);
+    return undefined;
+  }
+  return details;
+}
+
+/**
  * Where to resume from when the card navigation gets lost on `path`.
  *
  * `path` runs from the seed (index 0) to the node we need to be back on. A
@@ -838,6 +864,114 @@ async function collectPhotos(page, graph, reading, step, focusKey) {
   }
   if (n) step(`   ${n} photo(s) downloaded`);
   return n;
+}
+
+/** Is the Organization tab showing `name` in focus? (Module-level twin of crawlOrgDom's focusIs.) */
+async function focusNameIs(page, L, name) {
+  if (!(await ensureOrgTab(page, L))) return false;
+  const now = await page.evaluate(readOrgPanel, L.panel).catch(() => undefined);
+  return Boolean(now?.focus?.name) && isSamePerson(now.focus.name, name);
+}
+
+/**
+ * "Start from" (DESIGN section 11): finds the person `levels` above the seed.
+ *
+ * Levels only ever counted DOWN, so a seed with no reports mapped nothing. Teams
+ * lists the manager chain on the seed's own Organization tab (top-down); clicking
+ * an entry switches the card to that person, whose card then yields the e-mail
+ * the descent needs for its deep link. The descent itself is NOT touched: the
+ * caller runs crawlOrgDom from the returned e-mail.
+ *
+ * Each step is verified, and a failure names its step, so a click that Teams
+ * ignored never turns into a silently shorter crawl.
+ *
+ * @param {object} options
+ * @param {string} options.seedEmail
+ * @param {number|'top'} options.levels   1, 2, 3... levels up, or 'top' of the chain
+ * @param {object} [options.graph]        every manager seen is recorded here, as in the crawl
+ * @param {number} [options.switchTimeoutMs]  how long a click gets to switch the card (12 s)
+ * @returns {Promise<{email:string,name:string,chain:string[],note?:string}|{error:string}|{stopped:true}>}
+ */
+export async function climbFrom(
+  page,
+  config,
+  { seedEmail, levels = 'top', graph, onProgress = () => {}, shouldStop = () => false, switchTimeoutMs = 12_000 } = {},
+) {
+  const step = (message) => onProgress({ type: 'step', message });
+  const L = labelsOf(config);
+  const fail = (what, why) => ({
+    error: `climb failed at step "${what}": ${why}. Nothing was crawled. Choose Start from: This person to crawl down from the e-mail you typed.`,
+  });
+  const memory = { winner: undefined, stats: new Map() };
+  const record = (reading, focusKey) => {
+    if (graph?.people && reading?.focus) recordReading(graph, reading, focusKey);
+  };
+
+  if (!seedEmail?.includes('@')) return fail('open the starting person', `"${seedEmail}" is not an e-mail`);
+  if (shouldStop()) return { stopped: true };
+
+  step(`climbing: opening the chat with ${seedEmail}`);
+  if (!(await openByEmail(page, config, seedEmail, step, memory))) {
+    return fail("open the starting person's card", 'the chat or the profile card did not open (check that the e-mail exists in the tenant)');
+  }
+  if (shouldStop()) return { stopped: true };
+
+  await expandLists(page, () => {}, L);
+  const seedReading = await page.evaluate(readOrgPanel, L.panel).catch(() => undefined);
+  if (!seedReading?.focus) return fail('read the managers', 'the Organization tab shows nobody in focus');
+  record(seedReading, keyOf(seedReading.focus.name));
+
+  const managers = seedReading.managers ?? [];
+  const picked = pickClimbTarget(managers, levels);
+  if (picked.note) step(`   ${picked.note}`);
+  const chain = managers.map((m) => m.name);
+  step(`   managers above ${seedReading.focus.name}, top-down: ${chain.length ? chain.join(' > ') : 'none'}`);
+
+  if (picked.index < 0) {
+    // Already the top (or nothing to climb): the crawl simply starts at the seed.
+    return { email: seedEmail, name: seedReading.focus.name, chain, note: picked.note };
+  }
+
+  const target = managers[picked.index];
+  if (!target.openLabel && !target.openSelector) {
+    return fail('open the manager\'s card', `${target.name} has no clickable entry in the managers list`);
+  }
+  step(`climbing to ${target.name}`);
+
+  // Click, verify that the card really changed to the target, once more after escalating.
+  let landed = false;
+  for (let attempt = 0; attempt < 2 && !landed; attempt++) {
+    if (shouldStop()) return { stopped: true };
+    if (attempt === 1 && !(await escalateClicks(page, step))) break;
+    const button = await findButton(page, target, step, L);
+    if (!button) break;
+    const before = await page.evaluate(FOCUS_IN_PAGE, L.focus).catch(() => null);
+    await button.click({ timeout: 8000 }).catch(() => {});
+    await waitForFocusChange(page, before, switchTimeoutMs, L);
+    landed = await focusNameIs(page, L, target.name);
+    if (!landed && attempt === 0) step(`   the card did not switch to ${target.name}`);
+  }
+  if (!landed) {
+    return fail("open the manager's card", `the card never switched to ${target.name}, even after trying trusted clicks`);
+  }
+
+  const topReading = await page.evaluate(readOrgPanel, L.panel).catch(() => undefined);
+  if (topReading?.focus) record(topReading, keyOf(topReading.focus.name));
+
+  // The e-mail comes from the card itself. A card that still shows somebody else, or
+  // an address that does not look like the person's, is tried once more after escalating.
+  let email;
+  for (let attempt = 0; attempt < 2 && !email; attempt++) {
+    if (shouldStop()) return { stopped: true };
+    if (attempt === 1) await escalateClicks(page, step);
+    const details = await collectDetails(page, step, false, target.name, L).catch(() => undefined);
+    const matches = details && (!details.name || isSamePerson(target.name, details.name));
+    email = matches ? pickEmail(target.name, details.emails) : undefined;
+    if (!email) step(`   could not confirm ${target.name}'s e-mail${attempt === 0 ? '; trying once more' : ''}`);
+  }
+  if (!email) return fail('read the manager\'s e-mail', `${target.name}'s card shows no e-mail that can be confirmed as theirs`);
+
+  return { email, name: target.name, chain, note: picked.note };
 }
 
 /**
@@ -1088,22 +1222,23 @@ export async function crawlOrgDom({
     if (alreadyRead) {
       step(`   ${reading.focus.name} was already read in a previous crawl; I did not reopen the tabs`);
     } else {
+      // Is the card left on screen really this person's? When the click fails,
+      // the previous card stays open and everything on it (e-mail, phone, area)
+      // would end up in the profile of someone who was never opened. In the CSV
+      // this showed up as the e-mail of whoever ran the crawl filling the
+      // "manager" column for half the organization.
       details = await timed('details', () =>
-        collectDetails(page, step, needsOrgTab, reading.focus.name, L).catch(() => undefined),
+        collectVerified({
+          collect: () => collectDetails(page, step, needsOrgTab, reading.focus.name, L).catch(() => undefined),
+          expectedName: reading.focus.name,
+          escalate: () => escalateClicks(page, step),
+          step,
+        }),
       );
     }
 
-    // Is the card left on screen really this person's? When the click fails,
-    // the previous card stays open and everything on it (e-mail, phone, area)
-    // would end up in the profile of someone who was never opened. In the CSV
-    // this showed up as the e-mail of whoever ran the crawl filling the
-    // "manager" column for half the organization.
     if (details?.scope === 'document') {
       step('   could not find the profile card on screen; read the whole page and checked everything by name');
-    }
-    if (details?.name && !isSamePerson(reading.focus.name, details.name)) {
-      step(`   the open card was ${details.name}'s, not ${reading.focus.name}'s; ignored that data`);
-      details = undefined;
     }
 
     const fromCard = details ? mapFields(details.fields, L.src) : undefined;

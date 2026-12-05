@@ -1,7 +1,8 @@
 /**
  * Run 2: trusted mode. The extension is copied with "debugger" moved to the required
- * permissions, and the fake Teams' profile-card avatar ignores synthetic clicks, so
- * the crawler has to escalate to chrome.debugger clicks for real.
+ * permissions, and the fake Teams' profile-card avatar ignores synthetic clicks. Trusted
+ * first (DESIGN section 4): the router attaches the debugger before the first click, so no
+ * synthetic click is ever tried.
  */
 import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
@@ -28,7 +29,7 @@ after(async () => {
   if (copy) rmSync(copy, { recursive: true, force: true });
 });
 
-test('trusted mode: escalates to chrome.debugger clicks and still maps the whole org', { timeout: 420_000 }, async () => {
+test('trusted mode: attaches chrome.debugger before the first click and maps the whole org', { timeout: 420_000 }, async () => {
   const { app } = tabs;
   // Playwright itself is attached to the Teams tab over CDP, so measure against that baseline.
   const attachedToTeams = () =>
@@ -41,9 +42,10 @@ test('trusted mode: escalates to chrome.debugger clicks and still maps the whole
   assert.equal(final.lostBranches, 0);
 
   const log = (await events(app)).map((e) => e.message ?? '').join('\n');
-  assert.match(log, /switching to trusted clicks/, 'escalation happened');
-  assert.ok((h.fake.stats['avatar-synthetic'] ?? 0) >= 1, 'the synthetic click was tried first and ignored');
-  assert.ok((h.fake.stats['avatar-trusted'] ?? 0) >= 1, 'then a trusted click opened the card');
+  assert.match(log, /Debugger permission granted: clicks go through chrome\.debugger/, 'trusted from the start');
+  assert.doesNotMatch(log, /switching to trusted clicks/, 'no mid-crawl escalation: it was already trusted');
+  assert.equal(h.fake.stats['avatar-synthetic'] ?? 0, 0, 'no synthetic click was ever tried');
+  assert.ok((h.fake.stats['avatar-trusted'] ?? 0) >= 1, 'a trusted click opened the card');
   assert.ok((h.fake.stats['view-trusted'] ?? 0) >= 1, 'trusted mode stayed on for the descents');
 
   // The debugger is detached again and the lock released.

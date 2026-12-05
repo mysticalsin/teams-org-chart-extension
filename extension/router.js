@@ -20,6 +20,7 @@ import { normalizeEmail } from './core/extract.js';
 import { toCsv } from './core/csv.js';
 import { bindStore } from './core/store.js';
 import { validateOverride, LIMITS } from './core/labels.js';
+import { resolveStartFrom, hasNoReportsToCrawl, NO_REPORTS_WARNING } from './core/climb.js';
 
 /** Bodies larger than this are refused: nothing the screen sends comes close. */
 const MAX_BODY = 1_000_000;
@@ -63,6 +64,7 @@ export function parseBody(raw) {
  * @param {Function} deps.findTeamsTab     driver/page.js
  * @param {Function} deps.waitForLogin     driver/page.js
  * @param {Function} deps.crawlOrgDom      core/crawlDom.js
+ * @param {Function} [deps.climbFrom]      core/crawlDom.js ("Start from": climbs the manager chain)
  * @param {string}  [deps.platform]
  * @param {() => string} [deps.newId]
  * @param {() => number} [deps.now]
@@ -78,6 +80,7 @@ export function createRouter(deps) {
     findTeamsTab,
     waitForLogin,
     crawlOrgDom,
+    climbFrom,
     platform = 'unknown',
     newId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`,
     now = () => Date.now(),
@@ -263,7 +266,7 @@ export function createRouter(deps) {
 
   /* --- the crawl --- */
 
-  async function runCrawl({ seedEmail, scope, fresh, full, slug, stopHeartbeat }) {
+  async function runCrawl({ seedEmail, scope, startFrom = 0, fresh, full, slug, stopHeartbeat }) {
     let page;
     let port;
     try {
@@ -315,6 +318,12 @@ export function createRouter(deps) {
           type: 'log',
           message: 'Debugger permission not granted: clicks stay synthetic (DOM-only). If Teams ignores them, run again and allow it.',
         });
+      } else if (await page.driver?.escalate?.()) {
+        // Trusted first (DESIGN section 4): the real tenant ignores synthetic clicks on
+        // manager entries, so attach before the first click. DOM stays the fallback.
+        broadcast({ type: 'log', message: 'Debugger permission granted: clicks go through chrome.debugger (trusted) from the start.' });
+      } else {
+        broadcast({ type: 'log', message: 'Could not attach the debugger: continuing with synthetic (DOM) clicks.' });
       }
 
       broadcast({ type: 'log', message: 'Checking the Teams session...' });
@@ -332,7 +341,39 @@ export function createRouter(deps) {
         broadcast({ type: 'log', message: 'Login not confirmed by the known selectors; going ahead anyway.' });
       }
 
-      state.graph.seed = seedEmail;
+      // "Start from": the crawl below begins at whoever the climb finds. The descent
+      // is the unchanged crawlOrgDom; only the e-mail it starts from differs.
+      let startEmail = seedEmail;
+      if (startFrom !== 0) {
+        if (!climbFrom) throw new Error('climbing the manager chain is not available in this build');
+        broadcast({
+          type: 'log',
+          message:
+            startFrom === 'top'
+              ? 'climbing to the top of the manager chain above the seed...'
+              : `climbing ${startFrom} level(s) above the seed...`,
+        });
+        const climbed = await climbFrom(page, config, {
+          seedEmail,
+          levels: startFrom,
+          graph: state.graph,
+          shouldStop: () => state.stop,
+          onProgress: broadcast,
+        });
+        if (climbed.error) {
+          broadcast({ type: 'error', message: climbed.error });
+          return;
+        }
+        if (climbed.stopped) {
+          await store.recordCrawl(slug, { people: Object.keys(state.graph.people ?? {}).length });
+          broadcast({ type: 'done', visited: 0, total: Object.keys(state.graph.people ?? {}).length });
+          return;
+        }
+        startEmail = climbed.email;
+        broadcast({ type: 'log', message: `starting point: ${climbed.name} (found via the manager chain)` });
+      }
+
+      state.graph.seed = startEmail;
 
       if (scope.unlimited) {
         broadcast({
@@ -349,7 +390,7 @@ export function createRouter(deps) {
         page,
         config,
         graph: state.graph,
-        seedEmail,
+        seedEmail: startEmail,
         maxDepth: scope.maxDepth,
         maxPeople: scope.maxPeople,
         full: Boolean(full),
@@ -360,6 +401,10 @@ export function createRouter(deps) {
       if (summary.error) {
         broadcast({ type: 'error', message: summary.error });
         return;
+      }
+      // A leaf seed mapped "downward" finds only its own chain: say why, and what to do.
+      if (hasNoReportsToCrawl({ startFrom, graph: state.graph, seedEmail: startEmail })) {
+        broadcast({ type: 'warning', message: NO_REPORTS_WARNING });
       }
       for (const warning of summary.truncated ?? []) {
         broadcast({ type: 'log', message: `The UI truncated a list: "${warning}"` });
@@ -640,6 +685,8 @@ export function createRouter(deps) {
       if (!slug) return reply(409, { error: 'choose or create a company before crawling' });
 
       const scope = resolveScope(body.depth);
+      const from = resolveStartFrom(body.startFrom);
+      if (from.error) return reply(400, { error: from.error });
 
       state.running = true;
       if (!(await acquireLock().catch(() => false))) {
@@ -662,6 +709,7 @@ export function createRouter(deps) {
       const started = runCrawl({
         seedEmail,
         scope,
+        startFrom: from.value,
         full: Boolean(body.full),
         fresh: Boolean(body.fresh),
         slug,
@@ -714,7 +762,7 @@ export function createRouter(deps) {
 
 /** The router with the real modules. Loaded lazily by api-shim.js, in the extension page. */
 export async function createDefaultRouter() {
-  const [{ createStore }, page, { crawlOrgDom }] = await Promise.all([
+  const [{ createStore }, page, { crawlOrgDom, climbFrom }] = await Promise.all([
     import('./core/store.js'),
     import('./driver/page.js'),
     import('./core/crawlDom.js'),
@@ -729,6 +777,7 @@ export async function createDefaultRouter() {
     findTeamsTab: page.findTeamsTab,
     waitForLogin: page.waitForLogin,
     crawlOrgDom,
+    climbFrom,
     platform: globalThis.navigator?.userAgentData?.platform ?? globalThis.navigator?.platform ?? 'unknown',
   });
 }

@@ -82,6 +82,9 @@ h1 {
 /* Wide enough for the label to fit on one line: split in two, it pushed the
    field down and misaligned the whole form row. */
 .field--levels { flex: 0 0 158px; }
+/* "Start from" holds the longest option ("The top of the organization"): it takes the
+   room Levels leaves, and wraps to its own row where there is none. */
+.field--start { flex: 1 1 190px; }
 .field label {
   font-family: var(--mono);
   font-size: 10.5px;
@@ -868,7 +871,7 @@ body[data-empty] .hint { display: none; }
   .search { flex: 1 1 100%; min-width: 0; }
   .toolbar .btn { flex: 1 1 auto; }
   .panel .btn--primary { width: 100%; }
-  .field, .field--levels, .field--narrow { flex: 1 1 100%; }
+  .field, .field--levels, .field--narrow, .field--start { flex: 1 1 100%; }
   .stats { grid-template-columns: repeat(2, 1fr); }
   .focus { flex-wrap: wrap; }
   .focus__count { margin-left: 0; }

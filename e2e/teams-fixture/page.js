@@ -13,7 +13,8 @@
  *                                                + visible job title + button[aria-label="View profile of Last, First"]
  *
  * State lives in JS, keyed by e-mail. window.__FIXTURE = { people, peers, me, options } is set by index.js.
- * Options: trustedCardOnly (the avatar ignores synthetic clicks), delayMs (render delay), and the
+ * Options: trustedCardOnly (the avatar ignores synthetic clicks), managersTrustedOnly (the entries of the
+ * Managers list switch the card like any other, but ignore synthetic clicks: the real tenant), delayMs (render delay), and the
  * optional realism knobs loadMs (deep-link load), switchMs (profile switch), tabMs (card tab click).
  * options.org === 'large' is resolved by index.js (it picks which cast goes into window.__FIXTURE).
  * options.lang === 'fr' renders the UI words in French (default: English), to test that the crawler's
@@ -169,7 +170,11 @@
   function personItem(person, kind) {
     var button = el('button', { 'aria-label': T.view + shown(person), type: 'button' });
     button.addEventListener('click', function (event) {
-      tell(event.isTrusted ? 'view-trusted' : 'view-synthetic');
+      // Entries of the Managers list are clickable like the direct reports (they switch the card to
+      // that person); on the real tenant a synthetic click is ignored there, hence the option.
+      var prefix = kind === 'manager' ? 'manager' : 'view';
+      tell(prefix + (event.isTrusted ? '-trusted' : '-synthetic'));
+      if (kind === 'manager' && options.managersTrustedOnly && !event.isTrusted) return;
       pushProfile(person.email);
     });
     return el('li', { 'data-email': person.email }, [
@@ -188,7 +193,7 @@
     var person = byEmail[email];
     var out = [];
     var managers = chainOf(email);
-    if (managers.length) out.push(section(T.managers, [el('ul', {}, managers.map(function (m) { return personItem(m); }))]));
+    if (managers.length) out.push(section(T.managers, [el('ul', {}, managers.map(function (m) { return personItem(m, 'manager'); }))]));
     out.push(
       el('section', { 'aria-label': T.focus }, [
         el('span', { class: 'avatar', role: 'img', 'aria-label': shown(person), text: initials(person) }),

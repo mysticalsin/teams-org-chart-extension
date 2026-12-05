@@ -1176,6 +1176,19 @@
         });
     }
 
+    // "Start from" is remembered between sessions. localStorage can throw (blocked storage),
+    // and the form works without it.
+    var START_KEY = 'toc-start-from';
+    var startFromEl = document.getElementById('startfrom');
+    try {
+      var savedStart = localStorage.getItem(START_KEY);
+      var hasOption = Array.prototype.some.call(startFromEl.options, function (o) { return o.value === savedStart; });
+      if (hasOption) startFromEl.value = savedStart;
+    } catch (e) { /* not remembered */ }
+    startFromEl.addEventListener('change', function () {
+      try { localStorage.setItem(START_KEY, startFromEl.value); } catch (e) { /* not remembered */ }
+    });
+
     form.addEventListener('submit', function (event) {
       event.preventDefault();
       var seed = document.getElementById('seed').value.trim();
@@ -1200,6 +1213,7 @@
         body: JSON.stringify({
           seed: seed,
           depth: level === 'unlimited' ? 'unlimited' : Number(level),
+          startFrom: startFromEl.value === 'top' ? 'top' : Number(startFromEl.value),
           full: document.getElementById('full').checked,
           fresh: document.getElementById('fresh').checked,
           placement: placement()

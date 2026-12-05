@@ -12,7 +12,7 @@ const CONFIG = JSON.parse(readFileSync(new URL('../config/selectors.json', impor
  * visit, saves nobody, and returns a small summary. The fake page records what
  * the router told its driver.
  */
-function setup({ tabs = [], grantDebugger = true, crawl, loggedIn = true, clock, chrome: shared, waitForLogin, ownerPrefix = 'owner' } = {}) {
+function setup({ tabs = [], grantDebugger = true, crawl, loggedIn = true, clock, chrome: shared, waitForLogin, ownerPrefix = 'owner', climbFrom, escalates = false } = {}) {
   const chrome = shared ?? makeChrome({ tabs, grantDebugger });
   // Fake interval: the test fires the heartbeat by hand instead of waiting 5 s.
   const timers = { active: new Set(), started: 0 };
@@ -32,7 +32,8 @@ function setup({ tabs = [], grantDebugger = true, crawl, loggedIn = true, clock,
     detached: 0,
     setTrustedAvailable(v) { driver.trusted = v; },
     canEscalate: () => false,
-    escalate: async () => false,
+    escalations: 0,
+    async escalate() { driver.escalations += 1; return escalates; },
     async detach() { driver.detached += 1; },
   };
   const pages = [];
@@ -54,6 +55,7 @@ function setup({ tabs = [], grantDebugger = true, crawl, loggedIn = true, clock,
         seen.logins += 1;
         return loggedIn;
       }),
+    climbFrom,
     crawlOrgDom:
       crawl ??
       (async (args) => {
@@ -683,4 +685,178 @@ test('POST /api/crawl takes the permission promise handed over by the shim', { t
   await env.router.settled();
   assert.equal(env.driver.trusted, true);
   assert.deepEqual(env.chrome.permissionRequests, [], 'the router did not ask a second time');
+});
+
+/* --- Start from: the climb (DESIGN section 11) --- */
+
+const CLIMBED = { email: 'top.boss@example.com', name: 'Boss, Top', chain: ['Boss, Top', 'Mid, Manager'] };
+
+function climbEnv(extra = {}) {
+  const calls = [];
+  const env = setup({
+    climbFrom: async (page, config, options) => {
+      calls.push({ page, config, options });
+      options.onProgress({ type: 'step', message: 'read the managers' });
+      return CLIMBED;
+    },
+    ...extra,
+  });
+  env.climbCalls = calls;
+  return env;
+}
+
+test('startFrom is validated: 0, 1, 2, 3 and "top" pass (and "2" as text), anything else is a 400', { timeout: 10000 }, async () => {
+  const env = climbEnv();
+  await withCompany(env);
+  for (const bad of [4, -1, 'middle', 1.5, true, [], {}]) {
+    const res = await startCrawl(env, { startFrom: bad });
+    assert.equal(res.status, 400, `startFrom ${JSON.stringify(bad)}`);
+    assert.match(json(res).error, /startFrom/);
+  }
+  assert.equal(env.router.state.running, false, 'a refused crawl never takes the lock');
+  for (const good of [undefined, 0, 1, 2, 3, 'top', '2']) {
+    const res = await startCrawl(env, { startFrom: good });
+    assert.equal(res.status, 200, `startFrom ${JSON.stringify(good)}`);
+    await env.router.settled();
+  }
+});
+
+test('startFrom 0 (the default) does not climb: the crawl starts at the typed person', { timeout: 10000 }, async () => {
+  const env = climbEnv();
+  await withCompany(env);
+  await startCrawl(env);
+  await env.router.settled();
+  assert.equal(env.climbCalls.length, 0);
+  assert.equal(env.seen.crawls[0].seedEmail, 'ana@example.com');
+  assert.equal(env.router.state.graph.seed, 'ana@example.com');
+});
+
+test('startFrom "top": climbs first, then runs the SAME crawlOrgDom from the climbed e-mail with the chosen depth', { timeout: 10000 }, async () => {
+  const env = climbEnv();
+  await withCompany(env);
+  const events = [];
+  env.router.subscribe((e) => events.push(e));
+  await startCrawl(env, { startFrom: 'top', depth: 'unlimited' });
+  await env.router.settled();
+
+  assert.equal(env.climbCalls.length, 1);
+  const { options } = env.climbCalls[0];
+  assert.equal(options.seedEmail, 'ana@example.com');
+  assert.equal(options.levels, 'top');
+  assert.equal(typeof options.shouldStop, 'function');
+  assert.equal(options.graph, env.router.state.graph, 'managers seen on the way up go into the crawl graph');
+
+  const crawl = env.seen.crawls[0];
+  assert.equal(crawl.seedEmail, CLIMBED.email);
+  assert.equal(crawl.maxDepth, Infinity);
+  assert.equal(crawl.maxPeople, 1000);
+  assert.equal(env.router.state.graph.seed, CLIMBED.email, 'the graph seed is where the crawl began');
+
+  const messages = events.map((e) => e.message).filter(Boolean);
+  const climbing = messages.findIndex((m) => /^climbing to the top of the manager chain/.test(m));
+  const starting = messages.findIndex((m) => m === 'starting point: Boss, Top (found via the manager chain)');
+  assert.ok(climbing >= 0 && starting > climbing, messages.join(' | '));
+  assert.equal(events.at(-1).type, 'done');
+});
+
+test('startFrom 2 announces "climbing 2 level(s) above the seed"', { timeout: 10000 }, async () => {
+  const env = climbEnv();
+  await withCompany(env);
+  const messages = [];
+  env.router.subscribe((e) => e.message && messages.push(e.message));
+  await startCrawl(env, { startFrom: 2 });
+  await env.router.settled();
+  assert.equal(env.climbCalls[0].options.levels, 2);
+  assert.ok(messages.some((m) => /^climbing 2 level\(s\) above the seed/.test(m)), messages.join(' | '));
+});
+
+test('a climb that fails ends the crawl with its error: no silent partial, crawlOrgDom never runs', { timeout: 10000 }, async () => {
+  const env = climbEnv({ climbFrom: async () => ({ error: 'climb failed at step "open the manager\'s card"' }) });
+  await withCompany(env);
+  const events = [];
+  env.router.subscribe((e) => events.push(e));
+  await startCrawl(env, { startFrom: 'top' });
+  await env.router.settled();
+  assert.equal(env.seen.crawls.length, 0);
+  assert.equal(events.at(-1).type, 'error');
+  assert.match(events.at(-1).message, /climb failed at step/);
+  assert.equal(env.driver.detached, 1, 'cleanup still runs');
+  assert.equal(await env.router.readLock(), undefined);
+});
+
+test('Stop during the climb ends the crawl cleanly without crawling', { timeout: 10000 }, async () => {
+  const env = climbEnv({ climbFrom: async () => ({ stopped: true }) });
+  await withCompany(env);
+  const events = [];
+  env.router.subscribe((e) => events.push(e));
+  await startCrawl(env, { startFrom: 1 });
+  await env.router.settled();
+  assert.equal(env.seen.crawls.length, 0);
+  assert.equal(events.at(-1).type, 'done');
+  assert.equal(env.router.state.running, false);
+});
+
+test('trusted-first: with the debugger permission granted the driver escalates BEFORE the crawl starts', { timeout: 10000 }, async () => {
+  const env = setup({ escalates: true, crawl: async (args) => {
+    assert.equal(env.driver.escalations, 1, 'escalated before the first click');
+    return { total: 1, visited: 1 };
+  } });
+  await withCompany(env);
+  const messages = [];
+  env.router.subscribe((e) => e.message && messages.push(e.message));
+  env.router.preflightPermission();
+  await startCrawl(env);
+  await env.router.settled();
+  assert.equal(env.driver.trusted, true);
+  assert.equal(env.driver.escalations, 1);
+  assert.ok(messages.some((m) => /trusted/i.test(m) && /debugger/i.test(m)), messages.join(' | '));
+});
+
+test('trusted-first: permission denied means no attach, DOM stays the fallback', { timeout: 10000 }, async () => {
+  const env = setup({ grantDebugger: false, escalates: true });
+  await withCompany(env);
+  env.router.preflightPermission();
+  await startCrawl(env);
+  await env.router.settled();
+  assert.equal(env.driver.trusted, false);
+  assert.equal(env.driver.escalations, 0);
+});
+
+test('trusted-first: an attach that fails leaves the crawl running in DOM mode', { timeout: 10000 }, async () => {
+  const env = setup({ escalates: false });
+  await withCompany(env);
+  const events = [];
+  env.router.subscribe((e) => events.push(e));
+  env.router.preflightPermission();
+  await startCrawl(env);
+  await env.router.settled();
+  assert.equal(env.driver.escalations, 1);
+  assert.equal(events.at(-1).type, 'done');
+  assert.ok(events.some((e) => /DOM/.test(e.message ?? '')), 'the log says it fell back to DOM clicks');
+});
+
+test('zero-reports warning: startFrom 0 and a seed with no direct reports emits a warning event', { timeout: 10000 }, async () => {
+  const leaf = async (args) => {
+    args.graph.people.leaf = { key: 'leaf', email: args.seedEmail, crawledAt: 'now', directReports: [] };
+    return { total: 1, visited: 1 };
+  };
+  const env = setup({ crawl: leaf });
+  await withCompany(env);
+  const events = [];
+  env.router.subscribe((e) => events.push(e));
+  await startCrawl(env, { startFrom: 0 });
+  await env.router.settled();
+  const warning = events.find((e) => e.type === 'warning');
+  assert.match(warning.message, /no direct reports in Teams/);
+  assert.match(warning.message, /top of the organization/);
+  assert.ok(events.indexOf(warning) < events.findIndex((e) => e.type === 'done'), 'before done');
+
+  // The same leaf crawled from the top is not a surprise: no warning.
+  const env2 = climbEnv({ crawl: leaf });
+  await withCompany(env2);
+  const events2 = [];
+  env2.router.subscribe((e) => events2.push(e));
+  await startCrawl(env2, { startFrom: 'top' });
+  await env2.router.settled();
+  assert.ok(!events2.some((e) => e.type === 'warning'));
 });

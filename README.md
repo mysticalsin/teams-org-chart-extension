@@ -29,5 +29,6 @@ See `DESIGN.md`: the page-driver port, the in-process router, storage and compan
 
 - The crawl finds Teams UI elements by their on-screen words. Portuguese and English are verified; French and Spanish are built in (`labels` in `extension/config/selectors.json`) but unverified on a live tenant, and the English labels are not confirmed on every tenant either. A user can fix the words per company under Advanced: Teams language and labels (see `INSTALL.md`). The `teams.cloud.microsoft` deep link is also unverified.
 - The seed must be an e-mail address. Searching by name is not supported.
+- Levels count downward only. To map a whole company from a person with no reports, use Start from: the top of the organization. The climb reads the manager chain from the seed's own Organization tab, so it needs that tab to list managers and its entries to be clickable; verified on the fake Teams, not yet on a live tenant.
 - Microsoft Graph is the production path. This tool proves the value and supports that request.
 - It collects colleagues' personal data: agree its use with IT, Security and Privacy before running it at scale or on a client tenant.

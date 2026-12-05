@@ -65,7 +65,11 @@ stay **identical**, so `app.js` needs no logic changes.
 
 ## 4. Hybrid click driver
 
-`driver: 'dom' | 'trusted'`, starting as `'dom'`.
+`driver: 'dom' | 'trusted'`. **Trusted first** (changed 2026-12-05): when the debugger permission is
+granted, the router attaches the debugger before the first click, so the crawl starts in `'trusted'`.
+It starts in `'dom'` only when the permission is denied or the attach fails. Why: on the real tenant
+synthetic clicks on the manager entries are ignored (the card does not switch), while trusted CDP input
+works, and the "verified step fails, then escalate" rule below never fired for them.
 
 - **DOM mode:** the engine scrolls the element into view and dispatches
   `pointerover, pointerenter, mouseover, pointerdown, mousedown, focus, pointerup, mouseup, click`
@@ -78,10 +82,12 @@ stay **identical**, so `app.js` needs no logic changes.
 - **Escalation:** `debugger` is an `optional_permissions` entry, requested once on the
   **Start** click (user gesture). If it is denied or blocked by policy, the crawl stays DOM-only
   and the progress log says so once. Keyboard shortcuts and hovers use trusted mode whenever
-  the debugger is attached. Clicks start in DOM mode and switch to trusted mode for the rest of
-  the crawl the first time a **verified** step fails in DOM mode. "Verified" means that
-  `crawlDom` already checks the outcome: `openProfileCard` (the org tab must appear) and the
-  descend click (`waitForFocusChange`). The only crawlDom change: on that failure, if
+  the debugger is attached. In DOM mode (permission granted only later, or a detach) clicks
+  switch to trusted mode for the rest of the crawl the first time a **verified** step fails. "Verified" means that
+  `crawlDom` already checks the outcome: `openProfileCard` (the org tab must appear), the
+  descend click (`waitForFocusChange`), the climb's manager click (section 11) and the card check
+  in `collectDetails` (a card showing somebody else, "the open card was X's, not Y's", escalates
+  and reads once more). The only crawlDom change: on that failure, if
   `page.driver.canEscalate()`, call `await page.driver.escalate()` and retry the step once.
 - Detach the debugger when the crawl ends (done, failed or stopped) and on `chrome.debugger.onDetach`
   (the user clicked Cancel on the yellow bar: carry on in DOM mode and log it).
@@ -214,6 +220,26 @@ pace per tab and add a global pause on repeated failures); window occlusion rule
 **Tests:** unit tests for the queue (claiming, depth, cap, follow-up tasks, stop) with fake
 workers; E2E on the fake Teams with N=3 asserting the same people/links as the N=1 run and fewer
 wall-clock seconds.
+
+## 11. Climb ("Start from")
+
+"Levels" only counts down from the seed. A person with no reports maps nobody, and the managers above
+the seed are recorded but never explored. `POST /api/crawl` therefore takes `startFrom`: `0` (default,
+this person), `1`, `2`, `3` (levels up) or `"top"`; anything else is a 400.
+
+- **How:** `climbFrom` (`extension/core/crawlDom.js`, rules in `extension/core/climb.js`) deep links to
+  the seed, opens the card and the Organization tab, and reads the managers section. Teams lists it
+  top-down, so `"top"` is the first item and N levels up is the item N from the end (a chain shorter
+  than N lands on the top, with a log note). It clicks that entry, verifies by name that the card
+  switched (escalating once if not), and reads the person's e-mail from their card.
+- **Then:** the router runs the existing `crawlOrgDom` with `seedEmail` = the climbed e-mail and the
+  chosen depth. The descent is not forked. Every manager seen on the way up goes into the graph, and
+  `graph.seed` is where the crawl began.
+- **Failure is loud:** if the card never switches or no e-mail can be confirmed, the crawl ends with
+  `climb failed at step "<step>"`. It never falls back to a smaller crawl.
+- **Zero-reports warning:** `startFrom 0`, a seed that was read and has no direct reports: a `warning`
+  event points to Start from the top.
+- DOM only: the Teams network JSON carries no hierarchy (553 responses checked on the real tenant).
 
 ## 9. Compliance (from v0.3.1 README, still true)
 

@@ -1,7 +1,11 @@
 /**
  * Live run on the real tenant, driven end to end except the sign-in.
  *
- *   node scripts/live-run.mjs <seed-email> [depth=1]
+ *   node scripts/live-run.mjs <seed-email> [depth=1] [--start-from <0|1|2|3|top>] [--depth <n|unlimited>]
+ *
+ * --start-from picks the "Start from" field (default 0: this person); "top" climbs the
+ * manager chain first and maps the whole company below it. --depth is the "How many
+ * levels" field and wins over the positional depth.
  *
  * Opens a visible Chromium (Playwright's bundled build: branded Chrome ignores
  * --load-extension) with the PACKAGED extension, a persistent profile in
@@ -12,7 +16,7 @@
  * output can be pasted anywhere. The window stays open afterwards to look at the
  * org chart; closing it ends the script.
  */
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 const ROOT = resolve(new URL('..', import.meta.url).pathname);
@@ -21,11 +25,29 @@ const { chromium } = await import('playwright');
 const { chromiumPath, trustedCopy, createCompany, startCrawl, waitFinal, events, readOrg, TEAMS_URL } =
   await import('../e2e/helpers.js');
 
-const [seed, depth = '1'] = process.argv.slice(2);
-if (!seed?.includes('@')) {
-  console.error('usage: node scripts/live-run.mjs <seed-email> [depth]');
+const argv = process.argv.slice(2);
+const flag = (name) => {
+  const i = argv.indexOf(`--${name}`);
+  if (i < 0) return undefined;
+  return argv.splice(i, 2)[1];
+};
+const startFrom = flag('start-from') ?? '0';
+const depthFlag = flag('depth');
+const [seed, depthArg = '1'] = argv;
+const depth = depthFlag ?? depthArg;
+const usage = 'usage: node scripts/live-run.mjs <seed-email> [depth] [--start-from <0|1|2|3|top>] [--depth <1..6|unlimited>]';
+if (!seed?.includes('@') || !['0', '1', '2', '3', 'top'].includes(startFrom) || !/^([1-6]|unlimited)$/.test(depth)) {
+  console.error(usage);
   process.exit(2);
 }
+
+/**
+ * "Teams is ready": any of the config's loginSignals, plus the app bar by a loose match
+ * (the real tenant's data-tid is not exactly "app-bar"). Read from selectors.json, so
+ * a calibration there is picked up here too.
+ */
+const config = JSON.parse(readFileSync(resolve(process.env.TOC_E2E_EXTENSION_DIR, 'config/selectors.json'), 'utf8'));
+const READY_SELECTOR = [...(config.loginSignals ?? []), '[data-tid*="app-bar" i]'].join(', ');
 
 const say = (m) => console.log(`[live ${new Date().toTimeString().slice(0, 8)}] ${m}`);
 const profile = resolve(ROOT, '.session/live-profile');
@@ -55,7 +77,7 @@ await teams.goto(TEAMS_URL);
 say('Teams is open in the Chromium window. Sign in there if asked (your own account, MFA as usual).');
 const signedIn = Date.now();
 for (;;) {
-  const ok = await teams.locator('[data-tid="app-bar"], [data-tid="appBar"], #app-bar').first()
+  const ok = await teams.locator(READY_SELECTOR).first()
     .isVisible().catch(() => false);
   if (ok) break;
   if (Date.now() - signedIn > 15 * 60_000) {
@@ -74,8 +96,8 @@ await app.evaluate(() => {
 });
 const company = `Live ${new Date().toISOString().slice(0, 16).replace('T', ' ')}`;
 await createCompany(app, company);
-await startCrawl(app, seed, { depth, full: true });
-say(`Crawling from the seed, depth ${depth}. Watch the Teams tab.`);
+await startCrawl(app, seed, { depth, startFrom, full: true });
+say(`Crawling ${startFrom === '0' ? 'from the seed' : `from ${startFrom === 'top' ? 'the top of the chain' : `${startFrom} level(s) above the seed`}`}, depth ${depth}. Watch the Teams tab.`);
 
 let final;
 try {
@@ -93,7 +115,7 @@ const seedRec = people.find((p) => (p.email ?? '').toLowerCase() === seed.toLowe
 
 const log = await events(app).catch(() => []);
 const notable = log
-  .filter((e) => /labels tried|on screen|did not|not found|could not|error|warning|switching to trusted|lost|truncat|cap/i
+  .filter((e) => /labels tried|on screen|did not|not found|could not|error|warning|switching to trusted|climb|starting point|lost|truncat|cap/i
     .test(String(e.message ?? '')))
   .map((e) => `${e.type}: ${mask(e.message)}`);
 

@@ -47,6 +47,16 @@
       <label for="seed">Starting person's e-mail</label>
       <input id="seed" type="email" placeholder="first.last@company.com" autocomplete="off" required>
     </div>
+    <div class="field field--start">
+      <label for="startfrom">Start from</label>
+      <select id="startfrom">
+        <option value="0" selected>This person</option>
+        <option value="1">Their manager</option>
+        <option value="2">2 levels up</option>
+        <option value="3">3 levels up</option>
+        <option value="top">The top of the organization</option>
+      </select>
+    </div>
     <div class="field field--levels">
       <label for="depth">How many levels</label>
       <select id="depth">
@@ -60,6 +70,8 @@
       </select>
     </div>
     <button class="btn btn--primary" id="start" type="submit">Generate org chart</button>
+    <p class="help" id="levels-hint">Levels count downward from the starting point. Top + No limit = the whole company
+    (can take hours; the cap is 1000 people).</p>
 
     <div class="options">
       <label class="check">

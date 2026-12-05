@@ -157,13 +157,15 @@ export async function createCompany(app, name) {
 }
 
 /**
- * Fills the crawl form (no limit, profile opening on) and clicks Generate.
+ * Fills the crawl form (no limit, profile opening on, start from this person) and clicks Generate.
  * `tabs` is only touched when asked for: the "Parallel tabs" control exists only on
  * the parked feat/parallel-tabs branch.
  */
-export async function startCrawl(app, seed, { depth = 'unlimited', full = true, tabs } = {}) {
+export async function startCrawl(app, seed, { depth = 'unlimited', startFrom, full = true, tabs } = {}) {
   await app.locator('#seed').fill(seed);
   await app.locator('#depth').selectOption(depth);
+  // "Start from": 0 / 1 / 2 / 3 / 'top'. Left alone it keeps its default, "This person".
+  if (startFrom !== undefined) await app.locator('#startfrom').selectOption(String(startFrom));
   if (tabs !== undefined) await app.locator('#tabs').selectOption(String(tabs));
   await app.locator('#full').setChecked(full);
   await app.locator('#start').click();
