@@ -149,27 +149,21 @@ export const readOrgPanel = (arg) => {
         )
       : [];
 
-    // The ROW of this person, found by who they are (the avatar's own label inside the innermost
-    // list item), not by the label of the inner "View profile" button: that label matches twice per
-    // person, and clicking that button opens the CHAT on the real tenant, not the profile card.
-    // rowIndex counts among the visible rows of the same section that carry the same avatar label.
+    // How the ROW of this person is found again later (tagReport): by WHO they are, the label of
+    // their avatar, plus which occurrence of that label this is among the visible avatars of the
+    // section (namesakes). Not by the label of the inner "View profile" button: it matches twice
+    // per person, and the button itself opens the CHAT on the real tenant, not the profile card.
     const rowLabel = marker.getAttribute('aria-label');
-    const ownRow = marker.closest('li');
     const sectionOfRow = root.closest('section[aria-label]');
-    const rows = sectionOfRow
-      ? Array.from(sectionOfRow.querySelectorAll('li')).filter(
-          (li) =>
-            isVisible(li) &&
-            !li.querySelector('li') &&
-            li.querySelector('[role="img"][aria-label]')?.getAttribute('aria-label') === rowLabel,
-        )
-      : [];
+    const sameAvatars = (sectionOfRow ? Array.from(sectionOfRow.querySelectorAll('[role="img"][aria-label]')) : []).filter(
+      (img) => img.getAttribute('aria-label') === rowLabel && isVisible(img),
+    );
 
     return {
       person: {
         name,
-        rowLabel: ownRow ? rowLabel : undefined,
-        rowIndex: Math.max(0, rows.indexOf(ownRow)),
+        rowLabel,
+        rowIndex: Math.max(0, sameAvatars.indexOf(marker)),
         jobTitle: jobTitle && jobTitle !== name ? jobTitle : undefined,
         photo,
         openSelector: open ? norm(open.getAttribute('aria-label')) : undefined,
@@ -283,6 +277,94 @@ export const scrollReportsPanel = (arg) => {
   container.dispatchEvent(new (container.ownerDocument.defaultView.Event)('scroll'));
   const top = container.scrollTop;
   return { scrollable: true, top, max, atEnd: top >= max - 2, declared };
+};
+
+/**
+ * Finds the ROW of one direct report IN THE PAGE and tags it, so the click can target a plain
+ * attribute selector (`[data-toc-open="1"]`) instead of a selector that guesses the markup.
+ *
+ * The person is the Nth VISIBLE element `[role="img"][aria-label=avatarLabel]` (inside the direct
+ * reports section when there is one). From that avatar the row container is the nearest ancestor
+ * that is a list item (li / role listitem, row, option) or a clickable container (role button or
+ * link, an anchor), never a native <button> (that is the "View profile" control, which opens the
+ * chat). A tenant whose markup has none of those gets the ancestor that is a direct child of
+ * whatever holds all the avatars. The row is scrolled to the middle of the view, tagged
+ * `data-toc-open="1"`, and its avatar `data-toc-open-avatar="1"`. Any previous tag is cleared first.
+ *
+ * `scroll: false` tags without scrolling (the second phase, after a scroll has settled).
+ * `action: 'clear'` only removes the tags; `action: 'alive'` says whether the tagged row is still
+ * in the page (a virtualized list may have redrawn it after the scroll).
+ *
+ * Runs INSIDE the page (self-contained).
+ * @param {{ avatarLabel?: string, index?: number, labels?: object, action?: 'tag'|'clear'|'alive' }} arg
+ * @returns {{ found: boolean, alive?: boolean, tag?: string, hasRole?: boolean, rect?: object, avatars?: number }}
+ */
+export const tagReport = (arg) => {
+  const clear = () => document.querySelectorAll('[data-toc-open],[data-toc-open-avatar]').forEach((e) => {
+    e.removeAttribute('data-toc-open');
+    e.removeAttribute('data-toc-open-avatar');
+  });
+  if (arg?.action === 'alive') return { found: true, alive: Boolean(document.querySelector('[data-toc-open="1"]')?.isConnected) };
+  clear();
+  if (arg?.action === 'clear') return { found: true };
+
+  const L = (arg && arg.labels) || {};
+  const list = Array.isArray(L.sectionDirectReports) ? L.sectionDirectReports.filter((x) => typeof x === 'string' && x) : [];
+  const SECTION = new RegExp(
+    list.length ? list.map((x) => '(?:' + x + ')').join('|') : 'relat[oó]rios diretos|direct repor|subordinad',
+    'i',
+  );
+  const isVisible = (el) => {
+    const r = el.getBoundingClientRect();
+    return r.width > 2 && r.height > 2;
+  };
+  const section = Array.from(document.querySelectorAll('section[aria-label]')).find(
+    (s) => isVisible(s) && SECTION.test(s.getAttribute('aria-label') || ''),
+  );
+  const scope = section ?? document;
+  const avatars = Array.from(scope.querySelectorAll('[role="img"][aria-label]')).filter(
+    (img) => img.getAttribute('aria-label') === arg.avatarLabel && isVisible(img),
+  );
+  const avatar = avatars[Math.min(arg.index ?? 0, avatars.length - 1)];
+  if (!avatar) return { found: false, avatars: avatars.length };
+
+  const ROW_ROLES = /^(listitem|row|option|button|link|treeitem|menuitem)$/;
+  const isRow = (el) =>
+    el.tagName !== 'BUTTON' && (el.tagName === 'LI' || el.tagName === 'A' || ROW_ROLES.test(el.getAttribute('role') || ''));
+  let row;
+  for (let el = avatar.parentElement; el && el !== section && el !== document.body; el = el.parentElement) {
+    if (isRow(el)) {
+      row = el;
+      break;
+    }
+  }
+  if (!row) {
+    // No list item, no clickable container: the ancestor just under whatever holds several avatars.
+    row = avatar;
+    while (row.parentElement && row.parentElement !== section && row.parentElement.querySelectorAll('[role="img"][aria-label]').length <= 1) {
+      row = row.parentElement;
+    }
+  }
+  // Phase 1 of a tag scrolls; phase 2 (`scroll: false`) tags again without moving anything. A list
+  // that redraws on scroll (virtualized) hands back NEW elements a frame after the scroll, which
+  // drops the tag: the caller waits when `scrollable`, then tags again in place.
+  if (arg.scroll !== false) row.scrollIntoView({ block: 'center', inline: 'nearest' });
+  row.setAttribute('data-toc-open', '1');
+  avatar.setAttribute('data-toc-open-avatar', '1');
+  let scrollable = false;
+  for (let el = row.parentElement; el && el !== document.documentElement && !scrollable; el = el.parentElement) {
+    const overflow = getComputedStyle(el).overflowY;
+    scrollable = el.scrollHeight > el.clientHeight + 4 && overflow !== 'visible' && overflow !== 'hidden';
+  }
+  const r = row.getBoundingClientRect();
+  return {
+    found: true,
+    scrollable,
+    tag: row.tagName.toLowerCase(),
+    hasRole: Boolean(row.getAttribute('role')),
+    rect: { w: Math.round(r.width), h: Math.round(r.height) },
+    avatars: avatars.length,
+  };
 };
 
 /**

@@ -128,6 +128,7 @@ test('a card that matches (or shows no name at all) is returned untouched, with 
 import { readFileSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
 import { climbFrom } from '../core/crawlDom.js';
+import { tagReport } from '../core/scrape.js';
 import { createPage } from '../driver/page.js';
 import { createStore, bindStore } from '../core/store.js';
 import { makeArea } from './fakes.js';
@@ -143,7 +144,16 @@ async function withTeams(options, run) {
   const dom = new JSDOM('<!doctype html><body></body>', { url: 'https://teams.microsoft.com/v2/', runScripts: 'outside-only' });
   const w = dom.window;
   w.Element.prototype.getBoundingClientRect = () => ({ left: 10, top: 20, width: 100, height: 20 });
-  w.Element.prototype.scrollIntoView = () => {};
+  // Like Chromium for a virtualized list: scrolling an element into view moves the container, and the
+  // scroll EVENT arrives a frame later, when the virtualizer redraws (new elements, tags lost).
+  w.Element.prototype.scrollIntoView = function scrollIntoView() {
+    const positioned = this.closest('[style*="top:"]');
+    const box = this.closest('[style*="overflow-y"]');
+    const top = parseInt((positioned?.getAttribute('style') ?? '').match(/top:\s*(\d+)/)?.[1] ?? '', 10);
+    if (!box || Number.isNaN(top)) return;
+    box.scrollTop = Math.max(0, top - Math.floor(box.clientHeight / 2) + 22);
+    setTimeout(() => box.dispatchEvent(new w.Event('scroll')), 16);
+  };
   w.__FIXTURE = structuredClone({ people: options.org === 'wide' ? WIDE_PEOPLE : PEOPLE, peers: PEERS, me: ME, options: { delayMs: 0, ...options } });
   w.eval(PAGE_JS);
   // Let the fixture finish booting (its app bar and its first chat render are timers): a
@@ -671,3 +681,211 @@ for (const via of ['avatar', 'enter', 'dblclick']) {
     });
   });
 }
+
+
+/* --- tagReport: the row is found IN THE PAGE and tagged, not guessed by a selector --- */
+
+/** Runs `fn` against a small hand-written DOM (no fixture), with the page globals tagReport needs. */
+async function withHtml(html, fn) {
+  const dom = new JSDOM(`<!doctype html><body>${html}</body>`, { url: 'https://teams.microsoft.com/v2/' });
+  const w = dom.window;
+  w.Element.prototype.getBoundingClientRect = () => ({ left: 0, top: 0, width: 100, height: 20 });
+  w.Element.prototype.scrollIntoView = () => {};
+  const saved = {};
+  for (const k of ['document', 'window', 'getComputedStyle']) {
+    saved[k] = Object.getOwnPropertyDescriptor(globalThis, k);
+    Object.defineProperty(globalThis, k, { value: k === 'getComputedStyle' ? w[k].bind(w) : w[k], configurable: true, writable: true });
+  }
+  try {
+    return await fn(w.document);
+  } finally {
+    for (const k of Object.keys(saved)) {
+      if (saved[k]) Object.defineProperty(globalThis, k, saved[k]);
+      else delete globalThis[k];
+    }
+    w.close();
+  }
+}
+const avatar = (name) => `<span role="img" aria-label="${name}"></span>`;
+const tagged = (doc) => [...doc.querySelectorAll('[data-toc-open="1"]')];
+
+test('tagReport: the row is the nearest row-like ancestor of the avatar (a role=button container, not the <li>), tagged once', { timeout: 10000 }, async () => {
+  const html = `<section aria-label="Direct reports"><ul>
+    <li id="a"><div role="button" aria-label="View profile of A" id="boxA"><div><div>${avatar('A, Ann')}</div></div><button aria-label="View profile of A, Ann"></button></div></li>
+    <li id="b"><div role="button" aria-label="View profile of B" id="boxB"><div><div>${avatar('B, Bob')}</div></div><button aria-label="View profile of B, Bob"></button></div></li>
+  </ul></section>`;
+  await withHtml(html, async (doc) => {
+    const r = tagReport({ avatarLabel: 'B, Bob', index: 0 });
+    assert.equal(r.found, true);
+    assert.equal(r.tag, 'div');
+    assert.equal(r.hasRole, true);
+    assert.deepEqual(tagged(doc).map((e) => e.id), ['boxB'], 'the container, not the li and not the button');
+    assert.equal(doc.querySelector('[data-toc-open-avatar="1"]').getAttribute('aria-label'), 'B, Bob');
+    // Tagging another person MOVES the tag: never two at once.
+    tagReport({ avatarLabel: 'A, Ann', index: 0 });
+    assert.deepEqual(tagged(doc).map((e) => e.id), ['boxA']);
+    assert.equal(doc.querySelectorAll('[data-toc-open-avatar="1"]').length, 1);
+    assert.equal(tagReport({ action: 'alive' }).alive, true);
+    tagReport({ action: 'clear' });
+    assert.equal(doc.querySelectorAll('[data-toc-open],[data-toc-open-avatar]').length, 0, 'no tag leaks');
+    assert.equal(tagReport({ action: 'alive' }).alive, false);
+  });
+});
+
+test('tagReport: namesakes are told apart by the occurrence of the avatar label (index)', { timeout: 10000 }, async () => {
+  const html = `<section aria-label="Direct reports"><ul>
+    <li id="x1">${avatar('Ferraz, Aline')}</li><li id="y">${avatar('Other, Person')}</li><li id="x2">${avatar('Ferraz, Aline')}</li>
+  </ul></section>`;
+  await withHtml(html, async (doc) => {
+    tagReport({ avatarLabel: 'Ferraz, Aline', index: 1 });
+    assert.deepEqual(tagged(doc).map((e) => e.id), ['x2']);
+    tagReport({ avatarLabel: 'Ferraz, Aline', index: 0 });
+    assert.deepEqual(tagged(doc).map((e) => e.id), ['x1']);
+    assert.equal(tagReport({ avatarLabel: 'Nobody, Here', index: 0 }).found, false);
+  });
+});
+
+test('tagReport: a native <button> wrapping the avatar is never the row (it is "View profile", which opens the chat); no li and no role falls back to the structure', { timeout: 10000 }, async () => {
+  const wrapped = `<section aria-label="Direct reports"><ul>
+    <li id="r1"><button aria-label="View profile of A, Ann">${avatar('A, Ann')}</button></li>
+    <li id="r2"><button aria-label="View profile of B, Bob">${avatar('B, Bob')}</button></li></ul></section>`;
+  await withHtml(wrapped, async (doc) => {
+    tagReport({ avatarLabel: 'A, Ann', index: 0 });
+    assert.deepEqual(tagged(doc).map((e) => e.id), ['r1']);
+  });
+  const bare = `<section aria-label="Direct reports"><div>
+    <div id="p1"><div><div>${avatar('A, Ann')}</div></div></div><div id="p2"><div><div>${avatar('B, Bob')}</div></div></div></div></section>`;
+  await withHtml(bare, async (doc) => {
+    tagReport({ avatarLabel: 'B, Bob', index: 0 });
+    assert.deepEqual(tagged(doc).map((e) => e.id), ['p2'], 'the child of whatever holds all the avatars');
+  });
+});
+
+test('the OLD selector assumption (a click on the <li> that has the avatar) opens nobody here; the tagged row does', { timeout: 60000 }, async () => {
+  await withTeams({ realCardLayout: true }, async (page, _store, stats) => {
+    await climb(page, 'top');
+    const focus = () => page.evaluate(() => {
+      const s = [...document.querySelectorAll('section[aria-label]')].find((x) => /focus/i.test(x.getAttribute('aria-label')));
+      return s?.querySelector('[role="img"]')?.getAttribute('aria-label') ?? null;
+    });
+    assert.equal(await focus(), 'Braga, Helena');
+
+    // The old way: a locator on the li that holds the avatar, a click dispatched on THAT element.
+    await page.locator('section[aria-label] li:has([role="img"][aria-label="Nunes, Rafael"]):not(:has(li))').first().click({ timeout: 3000 });
+    await page.waitForTimeout(300);
+    assert.equal(await focus(), 'Braga, Helena', 'nothing opened: the handler is on the row container inside the li');
+    assert.equal(stats['view-synthetic'] ?? 0, 0);
+
+    // The new way: tag the row from the avatar, click the tag.
+    const tag = await page.evaluate(tagReport, { avatarLabel: 'Nunes, Rafael', index: 0 });
+    assert.equal(tag.found, true);
+    await page.locator('[data-toc-open="1"]').first().click({ timeout: 3000 });
+    await page.waitForFunction(() => /Rafael Nunes/.test(document.querySelector('dialog h1')?.textContent ?? ''), undefined, { timeout: 3000 });
+    assert.equal(stats['view-synthetic'], 1);
+    assert.equal(stats['button-chat'] ?? 0, 0);
+  });
+});
+
+/* --- the contact fields are on the Profile tab, and "Back" mostly does not go back --- */
+
+test('profile tab: Email and Mobile are read from the Profile tab (never the Organization tab), at every level', { timeout: 60000 }, async () => {
+  const { crawlOrgDom } = await import('../core/crawlDom.js');
+  await withTeams({ realCardLayout: true, profileTab: true }, async (page) => {
+    const graph = { people: {} };
+    const climbed = await climbFrom(page, CONFIG, { seedEmail: LEAF, levels: 'top', graph, switchTimeoutMs: 4000, startupBackoffMs: [20, 20, 20], focusWaitMs: 1500 });
+    assert.equal(climbed.error, undefined, JSON.stringify(climbed));
+    assert.equal(climbed.email, HELENA, 'the climbed card\'s e-mail comes from its Profile tab');
+    const steps = [];
+    const summary = await crawlOrgDom({
+      page, config: CONFIG, graph, startOnCurrentCard: { name: climbed.name }, seedEmail: climbed.email, ownEmails: [ME_ADDRESS],
+      maxDepth: 2, maxPeople: 50, full: true, onProgress: (e) => e.type === 'step' && steps.push(e.message),
+    });
+    assert.equal(summary.error, undefined);
+    assert.ok(steps.some((s) => /tab "Profile": \d+ fields, \d e-mails, 1 phones/.test(s)), steps.filter((s) => /tab "/.test(s)).slice(0, 4).join(' | '));
+    assert.ok(!steps.some((s) => /tab "Organization"/.test(s)), 'the Organization tab is not read for fields');
+    assertOpened(graph, 'Braga, Helena', ['Nunes, Rafael', 'Duarte, Camila', 'Tavares, Bruno', 'Menezes, Larissa']);
+  });
+});
+
+test('back that rarely goes back: the parent is reopened by its e-mail, every sibling is opened, 0 lost branches', { timeout: 60000 }, async () => {
+  const { crawlOrgDom } = await import('../core/crawlDom.js');
+  await withTeams({ org: 'wide', realCardLayout: true, profileTab: true, backWorksEvery: 4 }, async (page, _store, stats) => {
+    const graph = { people: {} };
+    const gotos = [];
+    const realGoto = page.goto;
+    page.goto = async (url) => { gotos.push(url); return realGoto(url); };
+    const steps = [];
+    const summary = await crawlOrgDom({
+      page, config: CONFIG, graph, seedEmail: HELENA, ownEmails: [ME_ADDRESS], maxDepth: 1, maxPeople: 50, full: true,
+      focusCeilingMs: 800, onProgress: (e) => e.type === 'step' && steps.push(e.message),
+    });
+    assert.equal(summary.error, undefined);
+    assert.equal(summary.lostBranches, 0);
+    assert.equal(summary.skipped, 0);
+    assert.equal(summary.visited, 14);
+    assert.ok(summary.recovered >= 6, `Back failed most of the time, so the crawl recovered (${summary.recovered})`);
+    // The parent is the root here, so the first choice is the cheap reopen from its own chat; either way it is
+    // reopened by who it is (chat of its e-mail), never by Back.
+    assert.ok(steps.some((s) => /went back to the starting person without reloading Teams|back on Braga, Helena/.test(s)), steps.filter((s) => /back|reopen/i.test(s)).join(' | '));
+    assert.ok(steps.some((s) => /"back" has not worked/.test(s)), 'it stops paying the Back wait once Back is known to fail');
+    void gotos;
+    assert.equal(stats['button-chat'] ?? 0, 0);
+    for (const person of WIDE_PEOPLE) {
+      const node = Object.values(graph.people).find((p) => p.email === person.email);
+      assert.ok(node?.crawledAt, `${person.email} opened`);
+      assert.equal(node.phone, person.phone, `${person.email} phone (from the Profile tab)`);
+    }
+  });
+});
+
+test('back that rarely goes back, and the start card has no e-mail: the climb is repeated to get back to it', { timeout: 60000 }, async () => {
+  const { crawlOrgDom } = await import('../core/crawlDom.js');
+  await withTeams({ org: 'wide', realCardLayout: true, profileTab: true, backWorksEvery: 4, hideEmailFor: [HELENA] }, async (page) => {
+    const graph = { people: {} };
+    const seed = WIDE_PEOPLE.at(-1).email;
+    const opts = { seedEmail: seed, levels: 'top', graph, switchTimeoutMs: 4000, startupBackoffMs: [20, 20, 20], focusWaitMs: 1500 };
+    const climbed = await climbFrom(page, CONFIG, opts);
+    assert.equal(climbed.error, undefined, JSON.stringify(climbed));
+    assert.equal(climbed.email, undefined, 'the start card shows no e-mail');
+    let reclimbs = 0;
+    const summary = await crawlOrgDom({
+      page, config: CONFIG, graph, startOnCurrentCard: { name: climbed.name }, ownEmails: [ME_ADDRESS],
+      reopenRoot: async () => {
+        reclimbs += 1;
+        const again = await climbFrom(page, CONFIG, opts);
+        return !again.error && !again.stopped;
+      },
+      maxDepth: 1, maxPeople: 50, full: true, focusCeilingMs: 800,
+    });
+    assert.equal(summary.error, undefined);
+    assert.ok(reclimbs >= 1, 'the root was reached again by climbing');
+    assert.equal(summary.lostBranches, 0);
+    assert.equal(summary.skipped, 0);
+    const opened = Object.values(graph.people).filter((p) => p.crawledAt);
+    assert.equal(opened.length, 14);
+  });
+});
+
+test('back that rarely goes back, deeper levels: a manager in the middle is reopened by ITS e-mail (read from its Profile tab)', { timeout: 60000 }, async () => {
+  const { crawlOrgDom } = await import('../core/crawlDom.js');
+  await withTeams({ realCardLayout: true, profileTab: true, backWorksEvery: 4 }, async (page) => {
+    const graph = { people: {} };
+    const gotos = [];
+    const realGoto = page.goto;
+    page.goto = async (url) => { gotos.push(url); return realGoto(url); };
+    const summary = await crawlOrgDom({
+      page, config: CONFIG, graph, seedEmail: HELENA, ownEmails: [ME_ADDRESS], maxDepth: Infinity, maxPeople: 50, full: true,
+      focusCeilingMs: 800,
+    });
+    assert.equal(summary.error, undefined);
+    assert.equal(summary.lostBranches, 0);
+    assert.equal(summary.skipped, 0);
+    assert.equal(summary.visited, PEOPLE.length, 'everybody, across all levels');
+    assert.ok(gotos.some((u) => u.includes('rafael.nunes')) || gotos.some((u) => u.includes('bruno.tavares')), 'a middle manager was reopened through its deep link');
+    for (const person of PEOPLE) {
+      const node = Object.values(graph.people).find((p) => p.email === person.email);
+      assert.ok(node?.crawledAt, `${person.email} opened`);
+      assert.equal(node.phone, person.phone);
+    }
+  });
+});

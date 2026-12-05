@@ -231,6 +231,32 @@ test('trusted mode: only the avatar opens a person (the row click is ignored): e
   assertFieldCoverage(await readOrg(app));
 });
 
+test('trusted mode, real tenant card: contact fields only on the Profile tab, Back rarely goes back; everybody is opened, 0 lost branches', { timeout: 420_000 }, async () => {
+  copy = trustedCopy();
+  h = await launch({
+    extensionDir: copy,
+    grantDebugger: true,
+    teams: {
+      trustedCardOnly: true, managersTrustedOnly: true, nearestManagerOnly: true, realCardLayout: true, profileTab: true,
+      backWorksEvery: 4,
+    },
+  });
+  const { app } = await openTabs(h);
+  await createCompany(app, 'Climb Profile Tab');
+  await startCrawl(app, LEAF, { startFrom: 'top', depth: 'unlimited' });
+
+  const final = await waitFinal(app, 400_000);
+  assert.equal(final.type, 'done', JSON.stringify(final));
+  assert.equal(final.lostBranches, 0, '0 lost branches');
+  assert.equal(final.skipped, 0);
+  assert.equal(final.visited, PEOPLE.length, 'Opened == everybody');
+  assert.equal(h.fake.stats['button-chat'] ?? 0, 0, 'the chat button was never clicked');
+  const log = await logOf(app);
+  assert.match(log, /tab "Profile": \d+ fields/, 'the Profile tab is read');
+  assert.doesNotMatch(log, /tab "Organization"/, 'the Organization tab is not read for fields');
+  assertFieldCoverage(await readOrg(app));
+});
+
 test('harness: two fresh companies in one session, the seed filled each time', { timeout: 420_000 }, async () => {
   h = await launch({ grantDebugger: false });
   const { app } = await openTabs(h);

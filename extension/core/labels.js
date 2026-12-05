@@ -32,7 +32,8 @@ export const LEGACY_LABELS = {
   peersMore: ['trabalha(ndo|m) com', 'working with'],
   truncatedPeople: ['gerente', 'pessoa'],
   chatTabs: [
-    'chat', 'arquivo', 'file', 'compartilhad', 'shared', 'recap', 'enredo', 'storyline', 'adicionar',
+    // \bfiles?\b, not "file": the Profile tab contains it, and was skipped as a chat tab.
+    'chat', 'arquivo', '\\bfiles?\\b', 'compartilhad', 'shared', 'recap', 'enredo', 'storyline', 'adicionar',
     'nota', 'note', 'atividade', 'activity', 'tarefa', 'task', 'reuni[aão]', 'meeting', 'm[ií]dia',
     'media', 'imagen', 'image',
   ],

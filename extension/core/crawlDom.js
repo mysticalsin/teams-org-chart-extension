@@ -17,6 +17,7 @@ import {
   downloadPhotos,
   readOrgPanel,
   scrollReportsPanel,
+  tagReport,
   readPersonDetails,
   chooseEmail,
   explainEmails,
@@ -644,46 +645,55 @@ async function scrollToSelector(page, L, selector) {
 /** A value for a double-quoted CSS attribute selector. */
 const attrValue = (value) => String(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
 
-/**
- * The ROW of a direct report: the innermost list item that holds the person's avatar, found by
- * the avatar's own label (who they are), and the index among same-named rows when there are
- * namesakes. Never by the "View profile" label: it matches twice per person, and the button
- * itself opens the chat, not the card.
- */
-const rowSelector = (report) =>
-  `section[aria-label] li:has([role="img"][aria-label="${attrValue(report.rowLabel)}"]):not(:has(li))`;
-const avatarSelector = (report) => `section[aria-label] li [role="img"][aria-label="${attrValue(report.rowLabel)}"]`;
+/** The tags tagReport puts on the row of the person about to be opened (see scrape.js). */
+const OPEN_ROW = '[data-toc-open="1"]';
+const OPEN_AVATAR = '[data-toc-open-avatar="1"]';
+const avatarOf = (report) => `[role="img"][aria-label="${attrValue(report.rowLabel)}"]`;
 
 /**
- * Finds the row on screen, scrolled into view (and the element looked up again after the scroll:
- * a list that recycles rows hands back a NEW element). Re-opens a collapsed list and walks a
- * virtualized one, up to three tries, like findButton.
+ * Finds the row of a direct report IN THE PAGE and tags it (tagReport: avatar label + which
+ * occurrence, then the nearest row-like ancestor, scrolled into view). The click that follows goes
+ * to a plain attribute selector, so no selector has to guess the markup of the row.
+ *
+ * The tag is checked once the scroll has settled (a list that recycles rows redraws the element
+ * and drops the attribute). When the avatar is not in the page: a collapsed list is re-opened and
+ * a virtualized one is walked, up to three tries, like findButton.
  */
-async function findRow(page, report, step, L = LEGACY) {
-  const attempt = async (index) => {
-    const row = page.locator(rowSelector(report)).filter({ visible: true }).nth(index);
-    if ((await row.count().catch(() => 0)) === 0) return undefined;
-    await row.scrollIntoViewIfNeeded({ timeout: 2500 }).catch(() => {});
-    return (await row.isVisible().catch(() => false)) ? row : undefined;
+async function tagRow(page, report, step, L = LEGACY) {
+  const tag = async (index) => {
+    const arg = { avatarLabel: report.rowLabel, index, labels: L.panel };
+    const r = await page.evaluate(tagReport, arg).catch(() => undefined);
+    if (!r?.found) return false;
+    // A list that scrolls may redraw its rows a frame after the scroll (virtualized): wait for that,
+    // then tag the element that is there NOW, without scrolling again. A list that does not scroll
+    // is tagged at once.
+    if (r.scrollable) await page.waitForTimeout(SCROLL_SETTLE_MS);
+    for (let k = 0; k < 3; k++) {
+      const again = k === 0 && !r.scrollable ? r : await page.evaluate(tagReport, { ...arg, scroll: false }).catch(() => undefined);
+      if (!again?.found) return false;
+      await page.waitForTimeout(60);
+      const alive = await page.evaluate(tagReport, { action: 'alive' }).catch(() => undefined);
+      if (alive?.alive) return true;
+    }
+    return false;
   };
   const index = report.rowIndex ?? 0;
-  const found = await attempt(index);
-  if (found) return found;
+  if (await tag(index)) return true;
 
   if (await expandLists(page, () => {}, L)) {
     step('   the list had collapsed; I reopened it and searched again');
-    const again = await attempt(index);
-    if (again) return again;
+    if (await tag(index)) return true;
   }
   for (let tryNo = 1; tryNo <= 3; tryNo++) {
-    if (!(await scrollToSelector(page, L, rowSelector(report)))) break;
+    if (!(await scrollToSelector(page, L, avatarOf(report)))) break;
     step(`   scrolled the list to ${report.name} (try ${tryNo} of 3)`);
-    const revealed = await attempt(tryNo === 1 ? index : 0);
-    if (revealed) return revealed;
+    if (await tag(tryNo === 1 ? index : 0)) return true;
     await page.waitForTimeout(SCROLL_SETTLE_MS * 2);
   }
-  return undefined;
+  return false;
 }
+
+const clearTags = (page) => page.evaluate(tagReport, { action: 'clear' }).catch(() => {});
 
 /** How long a fallback way of opening a person gets to switch the card. */
 const FALLBACK_WAIT_MS = 4000;
@@ -714,23 +724,18 @@ async function openReport(page, report, { step, L, before, limitMs, row = true, 
     return { found: true, switched, via: 'button' };
   }
 
+  // Every way acts on the TAGGED row or avatar (see tagRow), never on the "View profile" button.
   const ways = [
-    ['row click', (rowLoc) => rowLoc.click({ timeout: 8000 })],
-    [
-      'avatar click',
-      async () => {
-        const avatar = page.locator(avatarSelector(report)).filter({ visible: true }).nth(report.rowIndex ?? 0);
-        await avatar.click({ timeout: 5000 });
-      },
-    ],
+    ['row click', () => page.locator(OPEN_ROW).first().click({ timeout: 8000 })],
+    ['avatar click', () => page.locator(OPEN_AVATAR).first().click({ timeout: 5000 })],
     [
       'focus + Enter',
-      async (rowLoc) => {
-        await rowLoc.focus({ timeout: 5000 });
+      async () => {
+        await page.locator(OPEN_ROW).first().focus({ timeout: 5000 });
         await page.keyboard.press('Enter');
       },
     ],
-    ['double click', (rowLoc) => rowLoc.dblclick({ timeout: 5000 })],
+    ['double click', () => page.locator(OPEN_ROW).first().dblclick({ timeout: 5000 })],
   ];
 
   // The way that worked last time goes first: a tenant where only the avatar opens a person would
@@ -740,28 +745,33 @@ async function openReport(page, report, { step, L, before, limitMs, row = true, 
   const fallbackWait = Math.min(FALLBACK_WAIT_MS, limitMs);
 
   let found = false;
-  for (let i = 0; i < ways.length; i++) {
-    const rowLoc = await findRow(page, report, step, L);
-    if (!rowLoc) return { found, switched: false };
-    found = true;
-    const [name, run] = ways[i];
-    await run(rowLoc).catch(() => {});
-    if (await waitForFocusChange(page, before, i === 0 ? limitMs : fallbackWait, L)) {
-      memory.via = name;
-      return { found, switched: true, via: name };
-    }
-    step(`   ${name} did not switch the card to ${report.name}${i < ways.length - 1 ? '; trying the next way' : ''}`);
+  try {
+    for (let i = 0; i < ways.length; i++) {
+      // Tagged again before each way: the previous attempt may have redrawn the list.
+      if (!(await tagRow(page, report, step, L))) return { found, switched: false };
+      found = true;
+      const [name, run] = ways[i];
+      await run().catch(() => {});
+      if (await waitForFocusChange(page, before, i === 0 ? limitMs : fallbackWait, L)) {
+        memory.via = name;
+        return { found, switched: true, via: name };
+      }
+      step(`   ${name} did not switch the card to ${report.name}${i < ways.length - 1 ? '; trying the next way' : ''}`);
 
-    // Synthetic clicks may be what failed: the verified step escalates once and repeats the row click.
-    if (i === 0 && (await escalate())) {
-      const again = await findRow(page, report, step, L);
-      if (again) {
-        await run(again).catch(() => {});
-        if (await waitForFocusChange(page, before, limitMs, L)) return { found, switched: true, via: `${name} (trusted)` };
+      // Synthetic clicks may be what failed: the verified step escalates once and repeats the way.
+      if (i === 0 && (await escalate()) && (await tagRow(page, report, step, L))) {
+        await run().catch(() => {});
+        if (await waitForFocusChange(page, before, limitMs, L)) {
+          memory.via = name;
+          return { found, switched: true, via: `${name} (trusted)` };
+        }
       }
     }
+    return { found, switched: false };
+  } finally {
+    // Never leave a tag behind: the next read of the page must not see it.
+    await clearTags(page);
   }
-  return { found, switched: false };
 }
 
 /**
@@ -849,10 +859,19 @@ async function collectDetails(page, step, returnToOrgTab = true, expectedName = 
   const tabs = page.locator('[role="tab"]').filter({ visible: true });
   const total = await tabs.count().catch(() => 0);
 
-  for (let i = 0; i < total; i++) {
+  // The contact fields live on the content tabs, NEVER on the Organization tab (that one is for the
+  // reports list: it showed 0 e-mails and 0 phones on every real card). Profile first, then Overview,
+  // then whatever else is there. The tab bar is read once, the clicks go by index like before.
+  const texts = [];
+  for (let i = 0; i < total; i++) texts.push((await tabs.nth(i).textContent().catch(() => '')) ?? '');
+  const rank = (t) => (/profile|perfil|profil/i.test(t) ? 0 : /overview|vis[aã]o geral|vue d|resumen|general/i.test(t) ? 1 : 2);
+  const order = texts
+    .map((text, i) => ({ text, i }))
+    .filter(({ text }) => !(L.rx.orgTab.test(text) || L.rx.chatTabs.test(text) || !contentTab(text)))
+    .sort((a, b) => rank(a.text) - rank(b.text) || a.i - b.i);
+
+  for (const { text, i } of order) {
     const tab = tabs.nth(i);
-    const text = (await tab.textContent().catch(() => '')) ?? '';
-    if (L.rx.orgTab.test(text) || L.rx.chatTabs.test(text) || !contentTab(text)) continue;
 
     await tab.click({ timeout: 5000 }).catch(() => {});
 
@@ -882,7 +901,8 @@ async function collectDetails(page, step, returnToOrgTab = true, expectedName = 
     for (const email of details.labeledEmailsAnywhere ?? []) gathered.labeledAnywhere.add(email);
     for (const tel of details.phones) gathered.phones.add(tel);
     gathered.lines.push(...details.lines);
-    Object.assign(gathered.fields, details.fields ?? {});
+    // The first tab to state a field wins (Profile is read first).
+    for (const [label, value] of Object.entries(details.fields ?? {})) if (!(label in gathered.fields)) gathered.fields[label] = value;
     if (!nameOnCard && details.name) nameOnCard = details.name;
     if (details.scope === 'document') scope = 'document';
     const fieldCount = Object.keys(details.fields ?? {}).length;
@@ -1355,6 +1375,7 @@ export async function crawlOrgDom({
   seedEmail,
   ownEmails,
   startOnCurrentCard,
+  reopenRoot,
   startupBackoffMs = STARTUP_BACKOFF_MS,
   startSettleMs = 10_000,
   focusCeilingMs = 12_000,
@@ -1389,6 +1410,8 @@ export async function crawlOrgDom({
   const focusPace = adaptivePace({ ceiling: focusCeilingMs, floor: Math.min(3000, focusCeilingMs) });
   // Which way of opening a person's card worked last (see openReport).
   const openMemory = { via: undefined };
+  // How often "Back to previous profile" really returned to the parent.
+  const backStats = { ok: 0, failed: 0, said: false };
 
   /**
    * Where the time went.
@@ -1542,11 +1565,14 @@ export async function crawlOrgDom({
    */
   async function returnTo(path) {
     // The root can only be reopened by deep link if its e-mail is known.
-    for (const anchor of recoveryAnchors(path).filter((a) => a !== 0 || rootEmail)) {
+    // (or, when a climb started the crawl and the root has no e-mail, by repeating the climb)
+    for (const anchor of recoveryAnchors(path).filter((a) => a !== 0 || rootEmail || reopenRoot)) {
       if (shouldStop()) return false;
       const opened =
         anchor === 0
-          ? await reopenSeed(page, config, rootEmail, step, cardState, seedFocus)
+          ? rootEmail
+            ? await reopenSeed(page, config, rootEmail, step, cardState, seedFocus)
+            : await Promise.resolve(reopenRoot()).catch(() => false)
           : await openByEmail(page, config, path[anchor].email, step, cardState);
       if (!opened || !(await focusIs(path[anchor].name))) {
         step(`   could not reopen ${path[anchor].name}'s card${anchor ? '; trying further up' : ''}`);
@@ -1868,20 +1894,34 @@ export async function crawlOrgDom({
       if (await focusIs(here.name)) continue;
 
       const goBack = page.getByLabel(L.rx.backButton).filter({ visible: true }).first();
-      if (await goBack.isVisible().catch(() => false)) {
+      // "Back" is on screen but on the real tenant it returned to the parent only 2 times in 8. Once it
+      // has failed three times and at least twice as often as it worked, stop paying its wait for each
+      // sibling and reopen the parent directly (by its e-mail, or by the path), which is what follows anyway.
+      const backGivenUp = backStats.failed >= 3 && backStats.failed >= 2 * backStats.ok;
+      if (backGivenUp && !backStats.said) {
+        backStats.said = true;
+        step(`   "back" has not worked ${backStats.failed} of ${backStats.failed + backStats.ok} times; reopening the parent directly from now on`);
+      }
+      if (!backGivenUp && (await goBack.isVisible().catch(() => false))) {
         await timed('navigation', async () => {
           const focusBeforeBack = await page.evaluate(FOCUS_IN_PAGE, L.focus).catch(() => null);
           await goBack.click({ timeout: 5000 }).catch(() => {});
           const backT = Date.now();
-          const wentBack = await waitForFocusChange(page, focusBeforeBack, focusPace.limit(), L);
+          const wentBack = await waitForFocusChange(page, focusBeforeBack, Math.min(focusPace.limit(), 6000), L);
           recordSwitch(Date.now() - backT, wentBack);
           if (!wentBack) step('   "back" did not change the profile on screen');
           if (wentBack) focusPace.record(Date.now() - backT);
         });
         // The next button is looked for on THIS panel, so "back" landing on
         // another profile (or several levels up) has to be caught here.
-        if (await focusIs(here.name)) continue;
+        if (await focusIs(here.name)) {
+          backStats.ok += 1;
+          continue;
+        }
+        backStats.failed += 1;
         step(`   "back" did not land on ${here.name}; finding the way back`);
+      } else if (backGivenUp) {
+        step(`   reopening ${here.name} without "back"`);
       } else {
         step(`   no "Voltar ao perfil anterior"; finding the way back to ${here.name}`);
       }

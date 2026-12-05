@@ -108,7 +108,8 @@ test('the sources in LEGACY_LABELS rebuild exactly the patterns the code used to
     sectionDirectReports: /relat[oó]rios diretos|direct report|subordinad/i,
     sectionPeers: /trabalha com|works with|colega/i,
     irrelevantMore: /aplicativo|app|arquivo|file|mensagem|message|canal|channel|trabalha(ndo|m) com|working with/i,
-    chatTabs: /chat|arquivo|file|compartilhad|shared|recap|enredo|storyline|adicionar|nota|note|atividade|activity|tarefa|task|reuni[aão]|meeting|m[ií]dia|media|imagen|image/i,
+    // \bfiles?\b instead of the old bare "file": that matched the PROFILE tab, which was then skipped as a chat tab.
+    chatTabs: /chat|arquivo|\bfiles?\b|compartilhad|shared|recap|enredo|storyline|adicionar|nota|note|atividade|activity|tarefa|task|reuni[aão]|meeting|m[ií]dia|media|imagen|image/i,
     detailLabels: /telefone|phone|celular|ramal|e-?mail|correio|departamento|department|divis[aã]o|[aá]rea|cargo|t[ií]tulo|title|fun[cç][aã]o|escrit[oó]rio|office|local|endere[cç]o|alias|gerente|manager|empresa|company|fuso|time zone|idioma|language|contrata|hire/i,
   })) {
     assert.equal(joined(key).source.length > 0, true);
@@ -501,4 +502,15 @@ test('PUT selectors answers 409 while a crawl is running; GET still works', OPTS
     await new Promise((r) => setTimeout(r, 20));
   }
   assert.deepEqual((await store.getSelectors(slug)).labels.orgTab, ['équipe']);
+});
+
+test('"Profile" is a content tab, not a chat tab (it contains "file"); "Files" still is a chat tab', OPTS, async () => {
+  const { makeLabels } = await import('../core/labels.js');
+  for (const config of [undefined, CONFIG.labels]) {
+    const L = makeLabels(config);
+    assert.equal(L.rx.chatTabs.test('Profile'), false, 'Profile');
+    assert.equal(L.rx.chatTabs.test('Files'), true, 'Files');
+    assert.equal(L.rx.chatTabs.test('File'), true, 'File');
+    assert.equal(L.rx.chatTabs.test('Chat'), true);
+  }
 });
