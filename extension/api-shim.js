@@ -55,10 +55,20 @@
   }
 
   function toResponse(result) {
-    var type = String((result.headers && result.headers['Content-Type']) || '');
-    // The CSV leaves as a Blob, like a download would, so the UI can treat it as a file.
-    var body = /^text\/csv/i.test(type) ? new Blob([result.body], { type: type }) : result.body;
-    return new Response(body, { status: result.status, headers: result.headers });
+    var headers = result.headers || {};
+    var type = String(headers['Content-Type'] || '');
+    var body = result.body;
+    // The workbook is base64 so it survives the router's string body. The CSV
+    // leaves as a Blob, like a download would, so the UI can treat it as a file.
+    if (headers['X-Body-Encoding'] === 'base64') {
+      var bin = atob(body || '');
+      var bytes = new Uint8Array(bin.length);
+      for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      body = new Blob([bytes], { type: type || 'application/octet-stream' });
+    } else if (/^text\/csv/i.test(type)) {
+      body = new Blob([body], { type: type });
+    }
+    return new Response(body, { status: result.status, headers: headers });
   }
 
   /** True when the body is a JSON object with a seed containing '@'. */

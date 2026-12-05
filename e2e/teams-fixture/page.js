@@ -53,7 +53,8 @@
       more: 'Show more', overview: 'Overview', contact: 'Contact', organization: 'Organization',
       profile: 'Profile', chat: 'Chat', shared: 'Shared', notes: 'Notes', storyline: 'Storyline',
       present: 'Available', email: 'Email', phone: 'Work phone', office: 'Office', department: 'Department',
-      mobile: 'Mobile', company: 'Company', manager: 'Manager', localTime: 'Your local time', signedIn: 'Signed in as ',
+      mobile: 'Mobile phone', jobTitle: 'Job title', company: 'Company', manager: 'Manager',
+      localTime: 'Your local time', signedIn: 'Signed in as ',
     },
     fr: {
       managers: 'Responsables', focus: 'Personne en focus', reports: 'Subordonn\u00e9s directs', peers: 'Travaille avec',
@@ -61,7 +62,8 @@
       more: 'Afficher plus', overview: "Vue d'ensemble", contact: 'Contact', organization: 'Organisation',
       profile: 'Profil', chat: 'Conversation', shared: 'Partag\u00e9', notes: 'Notes', storyline: 'Storyline',
       present: 'Disponible', email: 'E-mail', phone: 'T\u00e9l\u00e9phone professionnel', office: 'Bureau', department: 'Service',
-      mobile: 'Mobile', company: 'Soci\u00e9t\u00e9', manager: 'Responsable', localTime: 'Heure locale', signedIn: 'Connect\u00e9 en tant que ',
+      mobile: 'T\u00e9l\u00e9phone mobile', jobTitle: 'Titre', company: 'Soci\u00e9t\u00e9', manager: 'Responsable',
+      localTime: 'Heure locale', signedIn: 'Connect\u00e9 en tant que ',
     },
   };
   var T = WORDS[options.lang] || WORDS.en;
@@ -144,6 +146,7 @@
   // The inner "View profile" button of a direct report leaves the card for the chat: tabs collapse, no Organization tab.
   var chatMode = false;
   var flickered = false;
+  var reportShown = {};
 
   function emailFromHash() {
     var m = /[?&]users=([^&]+)/.exec(location.hash);
@@ -319,7 +322,20 @@
     );
     var reports = reportsOf(email);
     if (reports.length && options.virtualReports) out.push(virtualReports(reports));
-    else if (reports.length) out.push(section(T.reports, [el('ul', {}, reports.map(function (r) { return personItem(r); }))]));
+    else if (reports.length) {
+      var pageSize = options.reportPage || 0;
+      var visibleCount = pageSize ? Math.min(reports.length, reportShown[email] || pageSize) : reports.length;
+      var kids = [el('ul', {}, reports.slice(0, visibleCount).map(function (r) { return personItem(r); }))];
+      if (visibleCount < reports.length) {
+        var more = el('button', { 'aria-label': 'Show more', type: 'button', text: T.more });
+        more.addEventListener('click', function () {
+          reportShown[email] = Math.min(reports.length, visibleCount + pageSize);
+          renderCard();
+        });
+        kids.push(more);
+      }
+      out.push(section(T.reports, kids));
+    }
     var peers = peersOf(email);
     if (peers.length) {
       out.push(section(T.peers, [
@@ -351,18 +367,23 @@
       ];
     }
     if (tab === 'organization') return orgPanel(email);
-    if (tab === 'contact') {
-      return [
-        emailRow(),
-        kv(T.phone, person.phone, 'tel:' + person.phone.replace(/[^+\d]/g, '')),
-        kv(T.office, person.office),
-      ];
+    var rows = [];
+    function add(label, value, link) {
+      if (label && value) rows.push(kv(label, value, link));
     }
-    return [
-      el('div', { text: person.title }),
-      kv(T.department, person.dept),
-      emailRow(),
-    ];
+    if (tab === 'contact') {
+      if (!hide) add(T.email, person.email, person.email ? 'mailto:' + person.email : undefined);
+      add(T.phone, person.phone, person.phone ? 'tel:' + person.phone.replace(/[^+\d]/g, '') : undefined);
+      add(T.mobile, person.mobile, person.mobile ? 'tel:' + person.mobile.replace(/[^+\d]/g, '') : undefined);
+      add(T.office, person.office);
+      add(T.company, person.company);
+      return rows;
+    }
+    rows.push(el('div', { text: person.title }));
+    add(T.jobTitle, person.title);
+    add(T.department, person.dept);
+    if (!hide) add(T.email, person.email, person.email ? 'mailto:' + person.email : undefined);
+    return rows;
   }
 
   var TABS = options.realCardLayout

@@ -402,7 +402,10 @@ export const readPersonDetails = (arg = null) => {
   };
 
   const EMAIL_REGEX = /[\w.+-]+@[\w-]+\.[\w.-]+/g;
-  const PHONE_REGEX = /(\+?\d[\d\s().-]{7,}\d)/g;
+  // A fresh regex each call: a /g pattern keeps lastIndex, and the second number on the card was rejected.
+  const PHONE_PATTERN = '\\+?\\d[\\d\\s().-]{7,}\\d';
+  const phonesIn = (text) => text.match(new RegExp(PHONE_PATTERN, 'g')) ?? [];
+  const isPhone = (text) => new RegExp(PHONE_PATTERN).test(text);
 
   const emails = new Set();
   const phones = new Set();
@@ -474,7 +477,7 @@ export const readPersonDetails = (arg = null) => {
     for (const match of text.match(EMAIL_REGEX) ?? []) emails.add(match.toLowerCase());
     // We only accept a phone when the text does NOT look like something else (date, id).
     if (PHONE_HINT.test(text)) {
-      for (const match of text.match(PHONE_REGEX) ?? []) phones.add(norm(match));
+      for (const match of phonesIn(text)) phones.add(norm(match));
     }
   }
 
@@ -803,25 +806,44 @@ export function mapFields(fields = {}, labels = undefined) {
   const department = labelRx(src.departmentLabels);
   const office = labelRx(src.officeLabels);
   const title = labelRx(src.titleLabels);
-  const find = (pattern, except = undefined) => {
-    const pair = Object.entries(fields).find(([label]) => pattern.test(label) && !except?.test(label));
-    return pair ? pair[1] : undefined;
-  };
+  const company = labelRx(src.companyLabels);
   // "Adresse e-mail" is an address, but not the office's.
   const email = labelRx(src.emailLabels);
-
-  const recognized = labelRx([
-    ...src.phoneLabels, ...src.emailLabels, ...src.departmentLabels, ...src.officeLabels, ...src.titleLabels,
-  ]);
+  // Only the value we actually stored is consumed. A second phone, office, or
+  // title stays in extras instead of disappearing because its label was "recognized".
+  const taken = new Set();
+  const take = (pattern, except = undefined) => {
+    const pair = Object.entries(fields).find(([label]) => !taken.has(label) && pattern.test(label) && !except?.test(label));
+    if (!pair) return { label: undefined, value: undefined };
+    taken.add(pair[0]);
+    return { label: pair[0], value: pair[1] };
+  };
+  // A work number wins over a mobile one no matter which row the card lists
+  // first. The mobile stays in extras; it is a different number, not a replacement.
+  const mobileLabel = /mobile|celular|portable|\bcell\b|m[oó]vil|handy/i;
+  const phoneEntries = Object.entries(fields).filter(([label]) => !taken.has(label) && phone.test(label));
+  const phoneEntry = phoneEntries.find(([label]) => !mobileLabel.test(label)) ?? phoneEntries[0];
+  const phonePair = { label: undefined, value: undefined };
+  if (phoneEntry) {
+    taken.add(phoneEntry[0]);
+    phonePair.label = phoneEntry[0];
+    phonePair.value = phoneEntry[1];
+  }
+  const departmentPair = take(department);
+  const officePair = take(office, email);
+  const titlePair = take(title);
+  const companyPair = take(company);
+  for (const label of Object.keys(fields)) if (email.test(label)) taken.add(label);
 
   return {
-    phone: find(phone),
+    phone: phonePair.value,
     // The label matters: "Telefone comercial" and "Celular" are different things.
-    phoneLabel: Object.keys(fields).find((r) => phone.test(r)),
-    department: find(department),
-    officeLocation: find(office, email),
-    jobTitle: find(title),
-    extras: Object.fromEntries(Object.entries(fields).filter(([r]) => !recognized.test(r))),
+    phoneLabel: phonePair.label,
+    department: departmentPair.value,
+    officeLocation: officePair.value,
+    jobTitle: titlePair.value,
+    company: companyPair.value,
+    extras: Object.fromEntries(Object.entries(fields).filter(([label]) => !taken.has(label))),
   };
 }
 

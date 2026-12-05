@@ -253,6 +253,22 @@ export async function exportCsv(app) {
   return readFileSync(path);
 }
 
+async function downloadBy(app, selector) {
+  const [download] = await Promise.all([app.waitForEvent('download'), app.locator(selector).click()]);
+  const path = await download.path();
+  return readFileSync(path);
+}
+
+/** Clicks "Export cheat sheet" and returns the HTML. */
+export async function exportCheatSheet(app) {
+  return (await downloadBy(app, '#export-cheatsheet')).toString('utf8');
+}
+
+/** Clicks "Export Excel" and returns the xlsx bytes. */
+export async function exportXlsx(app) {
+  return downloadBy(app, '#export-xlsx');
+}
+
 /** Splits the exporter's CSV (';' separated, quoted cells) into rows. */
 export function parseCsv(buffer) {
   const text = buffer.toString('utf8').replace(/^﻿/, '');
@@ -276,7 +292,7 @@ export function parseCsv(buffer) {
 }
 
 export const CSV_COLUMNS = [
-  'name', 'email', 'key', 'job_title', 'phone', 'phone_type', 'department', 'office', 'manager_name',
+  'name', 'email', 'key', 'job_title', 'phone', 'phone_type', 'department', 'office', 'company', 'manager_name',
   'manager_email', 'manager_key', 'direct_reports', 'total_below', 'levels_to_top', 'top_leader',
   'manager_span', 'profile_opened', 'duplicate_name', 'crawl_level', 'collected_at', 'error', 'extra_fields',
 ];

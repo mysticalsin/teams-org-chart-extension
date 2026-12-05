@@ -895,6 +895,15 @@ body[data-empty] .hint { display: none; }
 .advanced[open] > summary { margin-bottom: 8px; }
 .advanced .help { margin: 0 0 8px; }
 .advanced code { font-family: var(--mono); font-size: 11.5px; overflow-wrap: anywhere; }
+.organigram { min-height: 70vh; }
+.organigram iframe {
+  width: 100%;
+  min-height: 70vh;
+  border: 0;
+  border-radius: 12px;
+  background: #f5f2ec;
+}
+
 .advanced__json {
   box-sizing: border-box;
   width: 100%;

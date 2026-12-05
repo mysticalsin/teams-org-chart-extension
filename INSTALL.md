@@ -52,7 +52,7 @@ For a rollout to a whole team, IT can install it silently.
 
 **The "debugger" question and the yellow bar.** Chrome may ask whether the extension can "debug" the Teams tab. This is optional. If you say **Yes**, Chrome shows a yellow bar ("Teams Org Chart started debugging this browser") during the run, and the clicks are more reliable. If you say **No**, it still works with plain clicks. The yellow bar goes away when the run ends. Do not close it by hand during a run.
 
-**Export.** Use **Export CSV** or **Export JSON** under the results. The files land in your Downloads folder.
+**Export.** Use **Export cheat sheet** for the interactive organigram (HTML) or **Export Excel** for the people and reporting lines (xlsx). **Export CSV** and **Export JSON** are the same capture in the older formats. The files land in your Downloads folder. A field that was not on the Teams card is left blank.
 
 ## Troubleshooting
 
@@ -79,6 +79,6 @@ For a rollout to a whole team, IT can install it silently.
 
 This tool collects **colleagues' personal data**: names, e-mails, phone numbers, job titles and photos.
 
-- Do not share exports (CSV or JSON) outside the people who need them, and never post them in open chats or folders.
+- Do not share exports (Excel, the organigram, CSV or JSON) outside the people who need them, and never post them in open chats or folders.
 - Before you run it at scale ("No limit") or on a **client's tenant**, agree it with IT, Security and Privacy (GDPR and the client's terms). Conditional Access can flag automation.
-- Microsoft Graph (`User.Read.All`) is the proper production path. This tool proves the value and supports that request.
+- The extension does not call Microsoft Graph and does not need an Azure or Entra app. Everything it keeps is in the browser, from the Teams page you are signed into.

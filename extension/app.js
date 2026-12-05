@@ -164,11 +164,11 @@
     var detail = [person.jobTitle, person.department].filter(Boolean).join(' · ');
     // Contact on the tree row itself: you used to have to open the graph and
     // click the person just to see an e-mail.
-    var contact = [person.email, person.phone, person.officeLocation].filter(Boolean).join(' · ');
-    var tooltip = [name, person.jobTitle, person.department, person.email, person.phone, person.officeLocation]
+    var contact = [person.email, person.phone, person.officeLocation, person.company].filter(Boolean).join(' · ');
+    var tooltip = [name, person.jobTitle, person.department, person.email, person.phone, person.officeLocation, person.company]
       .filter(Boolean).join('\n');
     var parentKey = person.managerKey && people[person.managerKey] ? person.managerKey : '';
-    var search = [name, person.email, person.phone, person.jobTitle, person.department, person.officeLocation]
+    var search = [name, person.email, person.phone, person.jobTitle, person.department, person.officeLocation, person.company]
       .filter(Boolean).join(' ').toLowerCase();
 
     var children = (person.directReports || []).filter(function (child) {
@@ -513,6 +513,7 @@
     ['phone_type', function (p) { return p.phoneLabel; }],
     ['department', function (p) { return p.department; }],
     ['office', function (p) { return p.officeLocation; }],
+    ['company', function (p) { return p.company; }],
     // One column per kind of data. The old "manager" column carried an e-mail when there was one
     // and the internal identifier when there was not — in the spreadsheet it looked like an
     // e-mail column that sometimes repeated the name. Empty tells the truth; the wrong kind does not.
@@ -658,6 +659,53 @@
 
   /* The raw graph (org.json) as a file. Fetched from the router like the CSV, so
      what is downloaded is what is stored, not what happens to be drawn. */
+  function saveFile(filename, blob) {
+    var url = URL.createObjectURL(blob);
+    var link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(function () { URL.revokeObjectURL(url); }, 30000);
+  }
+
+  function wireExport(button, path, fallbackName, mime) {
+    if (!button) return;
+    var label = button.textContent;
+    button.addEventListener('click', function () {
+      if (Object.keys(graph.people || {}).length === 0) {
+        button.textContent = 'Nothing to export';
+        setTimeout(function () { button.textContent = label; }, 2500);
+        return;
+      }
+      button.disabled = true;
+      button.textContent = 'Generating...';
+      fetch(path)
+        .then(function (r) {
+          if (r.status === 409) throw new Error('Nothing to export');
+          if (!r.ok) throw new Error('Server responded ' + r.status);
+          var name = fallbackName;
+          var match = /filename="([^"]+)"/.exec(r.headers.get('Content-Disposition') || '');
+          if (match) name = match[1];
+          return r.blob().then(function (blob) { return { blob: blob, name: name }; });
+        })
+        .then(function (file) {
+          saveFile(file.name, file.blob);
+          button.disabled = false;
+          button.textContent = label;
+        })
+        .catch(function (e) {
+          button.disabled = false;
+          button.textContent = (e && e.message) || 'Failed';
+          setTimeout(function () { button.textContent = label; }, 2500);
+        });
+    });
+  }
+
+  wireExport(document.getElementById('export-cheatsheet'), '/api/cheatsheet', 'organigram.html', 'text/html');
+  wireExport(document.getElementById('export-xlsx'), '/api/xlsx', 'organigram.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+
   exportJsonEl.addEventListener('click', function () {
     if (Object.keys(graph.people || {}).length === 0) {
       noticeOnButton('Nothing to export');
@@ -1173,6 +1221,7 @@
         .then(function (data) {
           if (data) graph = data;
           safeRender();
+          if (mode === 'organigram') showOrganigram();
         });
     }
 
@@ -1284,7 +1333,7 @@
   var gnodes = [], edges = [], byGKey = {}, neighbors = {};
   var cam = { x: 0, y: 0, k: 1 };
   var dragging = null, panFrom = null, hoverNode = null, selected = null;
-  var energy = 1, looping = false, mode = 'graph', needsFit = false;
+  var energy = 1, looping = false, mode = 'organigram', needsFit = false;
   var searchTerm = '', chain = {};
   // Branches closed by hand. It lives outside render because it is the choice of
   // whoever is looking, and must not be lost when a new crawl redraws the graph.
@@ -1456,7 +1505,7 @@
   function matches(n) {
     if (!searchTerm || !n.p) return false;
     var p = n.p;
-    return [p.displayName, p.email, p.jobTitle, p.department, p.officeLocation]
+    return [p.displayName, p.email, p.phone, p.jobTitle, p.department, p.officeLocation, p.company]
       .filter(Boolean).join(' ').toLowerCase().indexOf(searchTerm) !== -1;
   }
 
@@ -1806,7 +1855,8 @@
     }
 
     var dl = dtRow('Department', esc(p.department)) +
-      dtRow('Office', esc(p.officeLocation)) +
+      dtRow('Location', esc(p.officeLocation)) +
+      dtRow('Company', esc(p.company)) +
       dtRow('E-mail', p.email ? '<a href="mailto:' + esc(p.email) + '">' + esc(p.email) + '</a>' : '') +
       dtRow(esc(p.phoneLabel || 'Phone'), esc(p.phone)) +
       dtRow('Total below', totalBelow[n.key] || '') +
@@ -2001,7 +2051,8 @@
     ['crawledAt', 'profile opened'],
     ['email', 'e-mail'],
     ['phone', 'phone'],
-    ['officeLocation', 'office'],
+    ['officeLocation', 'location'],
+    ['company', 'company'],
     ['department', 'department'],
   ];
 
@@ -2387,6 +2438,7 @@
 
   /* --- switch between views --- */
   var VIEWS = {
+    organigram: { button: 'v-organigram', target: 'organigram' },
     graph: { button: 'v-graph', target: 'stage' },
     tree: { button: 'v-tree', target: 'tree' },
     indicators: { button: 'v-indicators', target: 'indicators' },
@@ -2408,9 +2460,41 @@
     legendEl.hidden = next !== 'graph';
     // The search filters names in the tree and the graph; in the data views it has
     // nothing to grab onto, so it leaves instead of sitting there with no effect.
+    // The organigram has its own search inside the page it draws.
     searchEl.hidden = next !== 'graph' && next !== 'tree';
-    if (next === 'graph') energy = Math.max(energy, 0.4);
+    if (next === 'graph') {
+      energy = Math.max(energy, 0.4);
+      needsFit = true;
+    }
+    if (next === 'organigram') showOrganigram();
     drawData();
+  }
+
+  /* The organigram is the same HTML file as Export cheat sheet, drawn in a
+     sandboxed frame so its script is not an extension-page inline script. */
+  function showOrganigram() {
+    var frame = document.getElementById('organigram-frame');
+    var note = document.getElementById('organigram-empty');
+    if (!frame) return;
+    if (!Object.keys(graph.people || {}).length) {
+      frame.hidden = true;
+      if (note) note.hidden = false;
+      return;
+    }
+    fetch('/api/cheatsheet')
+      .then(function (r) {
+        if (!r.ok) throw new Error('empty');
+        return r.text();
+      })
+      .then(function (html) {
+        frame.srcdoc = html;
+        frame.hidden = false;
+        if (note) note.hidden = true;
+      })
+      .catch(function () {
+        frame.hidden = true;
+        if (note) note.hidden = false;
+      });
   }
   Object.keys(VIEWS).forEach(function (name) {
     document.getElementById(VIEWS[name].button).addEventListener('click', function () {

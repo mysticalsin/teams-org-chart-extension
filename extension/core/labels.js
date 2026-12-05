@@ -55,6 +55,7 @@ export const LEGACY_LABELS = {
   departmentLabels: ['departamento', 'department', 'divis[aã]o', '[aá]rea'],
   officeLabels: ['escrit[oó]rio', 'office', 'local', 'endere[cç]o'],
   titleLabels: ['cargo', 't[ií]tulo', 'title', 'fun[cç][aã]o'],
+  companyLabels: ['empresa', 'company'],
   locationWords: ['brasil', 'brazil', 's[aã]o paulo', 'rio', 'office', 'andar', 'floor', 'sede', 'hq', 'unidade'],
   areaWords: [
     'global', 'corp', 'tech', 'ti', 'it', 'dados', 'data', 'rh', 'hr', 'finan', 'market', 'vendas',

@@ -242,6 +242,34 @@ test('readPersonDetails: legacy calls (a name, or nothing) still work and read P
   assert.deepEqual(m.extras, { Foo: 'bar' });
 });
 
+test('mapFields keeps the first phone and stores the second, plus company', OPTS, () => {
+  const m = mapFields({
+    'Work phone': '+55 11 5550-0101',
+    'Mobile phone': '+55 11 9888-0101',
+    Office: 'Sao Paulo',
+    Company: 'Contoso',
+    'E-mail': 'a@contoso.com',
+  }, CONFIG.labels);
+  assert.equal(m.phone, '+55 11 5550-0101');
+  assert.equal(m.phoneLabel, 'Work phone');
+  assert.equal(m.officeLocation, 'Sao Paulo');
+  assert.equal(m.company, 'Contoso');
+  assert.equal(m.extras['Mobile phone'], '+55 11 9888-0101');
+  assert.equal(m.extras['E-mail'], undefined);
+  assert.equal(mapFields({ Société: 'Contoso' }, CONFIG.labels).company, 'Contoso');
+  // The card may list the mobile row above the work number. The work number stays the phone.
+  const flipped = mapFields({
+    'Mobile phone': '+55 11 9888-0101',
+    'Work phone': '+55 11 5550-0101',
+  }, CONFIG.labels);
+  assert.equal(flipped.phone, '+55 11 5550-0101');
+  assert.equal(flipped.phoneLabel, 'Work phone');
+  assert.equal(flipped.extras['Mobile phone'], '+55 11 9888-0101');
+  const onlyMobile = mapFields({ 'Mobile phone': '+55 11 9888-0101' }, CONFIG.labels);
+  assert.equal(onlyMobile.phone, '+55 11 9888-0101');
+  assert.equal(onlyMobile.extras['Mobile phone'], undefined);
+});
+
 test('classifyLines: counters are noise in three languages, FR/ES areas and places are recognised', OPTS, () => {
   const l = classifyLines(['Élément 3 sur 9', 'Elemento 3 de 9', 'Item 3 of 9', 'Directrice', 'Ventes', 'Siège'], 'X', CONFIG.labels);
   assert.deepEqual(l, { jobTitle: 'Directrice', department: 'Ventes', officeLocation: 'Siège' });

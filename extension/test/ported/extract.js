@@ -129,3 +129,18 @@ test('toPerson discards objects without a usable identifier', () => {
   assert.equal(toPerson({ displayName: 'Someone' }), undefined);
   assert.equal(toPerson({ displayName: 'Someone', mail: 'a@b.com' }).key, 'a@b.com');
 });
+
+test('toPerson keeps a phone and a company when the payload has them', () => {
+  const person = toPerson({
+    displayName: 'Ada Test',
+    mail: 'ada@contoso.test',
+    businessPhones: ['+55 11 5550-0101'],
+    mobilePhone: '+55 11 9888-0101',
+    companyName: 'Contoso',
+    officeLocation: 'Sao Paulo',
+  });
+  assert.equal(person.phone, '+55 11 5550-0101');
+  assert.equal(person.company, 'Contoso');
+  assert.equal(person.officeLocation, 'Sao Paulo');
+  assert.equal(toPerson({ displayName: 'Ada Test', mail: 'ada@contoso.test' }).phone, undefined);
+});

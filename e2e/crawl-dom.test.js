@@ -2,10 +2,11 @@
 import test, { afterEach, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  api, clickStop, createCompany, events, exportCsv, launch, leftoverProcesses, lockHeld, openTabs, readOrg, startCrawl, waitFinal,
+  api, clickStop, createCompany, events,   exportCheatSheet, exportCsv, exportXlsx, launch, leftoverProcesses, lockHeld, openTabs, readOrg, startCrawl, waitFinal,
 } from './helpers.js';
+import { readZip } from '../scripts/zip.js';
 import { assertCsv, assertWholeOrg } from './scenarios.js';
-import { PEOPLE, SEED } from './teams-fixture/index.js';
+import { displayName, ME, PEERS, PEOPLE, SEED } from './teams-fixture/index.js';
 
 let h;
 let tabs;
@@ -54,6 +55,30 @@ test('DOM mode: full crawl, second Start refused, graph, CSV', { timeout: 300_00
   const graph = await readOrg(app);
   assertWholeOrg(graph);
   assertCsv(await exportCsv(app), graph);
+
+  const html = await exportCheatSheet(app);
+  assert.match(html, /<!DOCTYPE html>/);
+  assert.match(html, /data-view="map"/);
+  for (const person of PEOPLE) {
+    assert.ok(html.includes(person.email), person.email);
+    assert.ok(html.includes(person.phone), `${person.email} phone`);
+    assert.ok(html.includes(person.office), `${person.email} location`);
+    assert.ok(html.includes(person.company), `${person.email} company`);
+    assert.ok(html.includes(displayName(person)), person.email);
+  }
+  for (const other of [...PEERS, { email: ME }]) assert.equal(html.includes(other.email), false);
+  assert.doesNotMatch(html, /l['’]or[eé]al/i);
+
+  const packed = readZip(await exportXlsx(app));
+  const sheet = packed.find((entry) => entry.name === 'xl/worksheets/sheet1.xml').content.toString('utf8');
+  const links = packed.find((entry) => entry.name === 'xl/worksheets/sheet2.xml').content.toString('utf8');
+  for (const person of PEOPLE) {
+    assert.ok(sheet.includes(person.email), person.email);
+    assert.ok(sheet.includes(person.phone), `${person.email} phone`);
+    assert.ok(sheet.includes(person.office));
+    assert.ok(links.includes(person.email));
+  }
+  assert.equal(sheet.includes(ME), false);
 });
 
 test('DOM mode: Stop mid-crawl ends cleanly with partial data saved', { timeout: 300_000 }, async () => {

@@ -530,15 +530,17 @@ const MORE_BUTTON_LABELS = (arg) => {
  */
 async function expandLists(page, step, L = LEGACY) {
   let expanded = 0;
-  const alreadyTried = new Set();
+  // A button that did not reveal anyone is not clicked again. One that did
+  // (another page of a virtualised list, still labelled "Show more") is.
+  const dead = new Set();
 
-  for (let round = 0; round < 6; round++) {
+  for (let round = 0; round < 40; round++) {
     const texts = (await page.evaluate(MORE_BUTTON_LABELS, L.more).catch(() => [])) ?? [];
 
     let target;
     let label = '';
     for (const text of texts) {
-      if (L.rx.irrelevantMore.test(text) || alreadyTried.has(text)) continue;
+      if (L.rx.irrelevantMore.test(text) || dead.has(text)) continue;
       const candidate = page
         .locator(`section[aria-label] button${ariaSelector(text)}`)
         .filter({ visible: true })
@@ -550,7 +552,6 @@ async function expandLists(page, step, L = LEGACY) {
     }
     if (!target) break;
 
-    alreadyTried.add(label);
     const before = await page.locator('section[aria-label] li').count().catch(() => 0);
     await target.click({ timeout: 5000 }).catch(() => {});
 
@@ -561,7 +562,10 @@ async function expandLists(page, step, L = LEGACY) {
 
     // If the list did not grow, the button was not a people one. Record it and
     // do not insist: that is what burned 8s per useless click.
-    if (!grew) continue;
+    if (!grew) {
+      dead.add(label);
+      continue;
+    }
 
     expanded++;
     step(`   expanded: "${label.slice(0, 46)}"`);
@@ -874,24 +878,29 @@ async function collectDetails(page, step, returnToOrgTab = true, expectedName = 
   for (const { text, i } of order) {
     const tab = tabs.nth(i);
 
-    await tab.click({ timeout: 5000 }).catch(() => {});
+    // A tab that is already showing its panel does not need another click, or
+    // the wait for aria-selected. The card often opens on Overview.
+    const already = (await tab.getAttribute('aria-selected').catch(() => null)) === 'true';
+    if (!already) {
+      await tab.click({ timeout: 5000 }).catch(() => {});
 
-    // By the ELEMENT itself, not by index: the tab bar redraws when switching
-    // tabs, and an index that slipped never confirmed, so the wait ran to the
-    // ceiling every time, for every person.
-    const marker = await tab.elementHandle().catch(() => null);
-    if (marker) {
-      await page
-        // The extension cannot hand a DOM node to the page (no eval under MV3
-        // CSP, JSON-only arguments), so the handle marks its element and we
-        // query that mark. Same element, same check.
-        .waitForFunction(
-          (sel) => document.querySelector(sel)?.getAttribute('aria-selected') === 'true',
-          marker.selector,
-          { timeout: 3000 },
-        )
-        .catch(() => {});
-      await marker.dispose().catch(() => {});
+      // By the ELEMENT itself, not by index: the tab bar redraws when switching
+      // tabs, and an index that slipped never confirmed, so the wait ran to the
+      // ceiling every time, for every person.
+      const marker = await tab.elementHandle().catch(() => null);
+      if (marker) {
+        await page
+          // The extension cannot hand a DOM node to the page (no eval under MV3
+          // CSP, JSON-only arguments), so the handle marks its element and we
+          // query that mark. Same element, same check.
+          .waitForFunction(
+            (sel) => document.querySelector(sel)?.getAttribute('aria-selected') === 'true',
+            marker.selector,
+            { timeout: 3000 },
+          )
+          .catch(() => {});
+        await marker.dispose().catch(() => {});
+      }
     }
 
     const details = await page.evaluate(readPersonDetails, { expectedName: expectedName ?? null, labels: L.details }).catch(() => undefined);
@@ -987,6 +996,20 @@ async function deepLink(page, config, email) {
     .replace('{email}', encodeURIComponent(email));
 }
 
+/**
+ * A chat deep link on the same document leaves the previous profile card up for
+ * a moment and then rebuilds the page, taking that card with it. Confirming the
+ * leftover card and reading it after the rebuild finds no tabs at all. Wait
+ * until that card is gone. A page that has none continues immediately.
+ */
+async function waitForChatSettle(page) {
+  // Unit fakes of the page only implement the calls those tests reach.
+  if (typeof page.waitForFunction !== 'function') return;
+  await page
+    .waitForFunction(() => !document.querySelector('dialog[open], [role="dialog"]'), { timeout: 1500 })
+    .catch(() => {});
+}
+
 /** Opens the chat with `email` and, on it, that person's profile card. */
 async function openByEmail(page, config, email, step, memory) {
   try {
@@ -998,6 +1021,7 @@ async function openByEmail(page, config, email, step, memory) {
     return false;
   }
 
+  await waitForChatSettle(page);
   await page
     .locator('[data-tid="chat-title"], [data-tid="chat-title-avatar"], [data-tid^="participant-"]')
     .first()
@@ -1651,7 +1675,16 @@ export async function crawlOrgDom({
     // Before reading: open what the interface collapsed, otherwise the reading lies.
     await timed('lists', () => expandLists(page, step, L));
 
-    const reading = await readOrgPanelAll(page, L, step);
+    let reading = await readOrgPanelAll(page, L, step);
+    // The chat link can confirm a card and then rebuild the page, so the panel
+    // we just opened is already gone. One more open reads the card that stayed.
+    if (!reading?.focus && depth === 0) {
+      step('panel without a person in focus; opening the card once more');
+      if (await openProfileCard(page, config, step, cardState)) {
+        await timed('lists', () => expandLists(page, step, L));
+        reading = await readOrgPanelAll(page, L, step);
+      }
+    }
     if (!reading?.focus) {
       step('panel without a person in focus, going back');
       step(`   ${await labelDiagnostics(page, L, { sections: true, seenSections: reading?.sectionsSeen, name: reading?.focus?.name })}`);
@@ -1803,6 +1836,7 @@ export async function crawlOrgDom({
         jobTitle: fromCard.jobTitle ?? reading.focus.jobTitle ?? fromLines.jobTitle,
         department: fromCard.department ?? fromLines.department,
         officeLocation: fromCard.officeLocation ?? fromLines.officeLocation,
+        company: fromCard.company,
         // Unlabelled addresses seen around the card are NOT stored: some tenants show the
         // signed-in user's address on every card, and the extension cannot always know who
         // that is (live e2e caught it on the climbed person's record). An address under a

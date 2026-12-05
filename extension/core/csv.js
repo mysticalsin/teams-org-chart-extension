@@ -19,6 +19,7 @@ export const COLUMNS = [
   ['phone_type', (person) => person.phoneLabel],
   ['department', (person) => person.department],
   ['office', (person) => person.officeLocation],
+  ['company', (person) => person.company],
   // Three columns for the manager, each with ONE kind of data in it.
   //
   // There used to be a single one, called "gestor", that carried the e-mail
