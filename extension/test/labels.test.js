@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
 import { readOrgPanel, readPersonDetails, visiblePanel, mapFields, classifyLines } from '../core/scrape.js';
 import { makeLabels, resolveLabels, validateOverride, LEGACY_LABELS, LABEL_KEYS, LIMITS } from '../core/labels.js';
-import { contentTab, labelDiagnostics } from '../core/crawlDom.js';
+import { contentTab, labelDiagnostics, redactLabel } from '../core/crawlDom.js';
 import { createRouter } from '../router.js';
 import { createStore } from '../core/store.js';
 import { makeChrome } from './fakes.js';
@@ -89,7 +89,7 @@ test('every label key has a list in selectors.json, valid, and nothing of the PT
   for (const key of LABEL_KEYS) {
     assert.ok(Array.isArray(CONFIG.labels[key]) && CONFIG.labels[key].length, `${key} is configured`);
     // orgTab and counter fold the old pattern into a wider one, so those two are checked by behavior.
-    const folded = { orgTab: 'organiza', counter: 'Item 17 de 25' };
+    const folded = { orgTab: 'organiza', counter: 'Item 17 de 25', irrelevantMore: 'Show more apps' };
     for (const source of LEGACY_LABELS[key]) {
       const kept = CONFIG.labels[key].includes(source) || (key in folded && new RegExp(CONFIG.labels[key].join('|'), 'i').test(folded[key]));
       assert.ok(kept, `${key} keeps "${source}"`);
@@ -270,7 +270,7 @@ test('labelDiagnostics prints the labels tried and the tabs and sections on scre
   const line = await labelDiagnostics(page, L, { sections: true, seenSections: ['Subordonnés directs', 'Martin Luc'], name: 'Martin, Luc' });
   assert.match(line, /^labels tried: orgTab \[organi\[sz\]a/);
   assert.match(line, /sectionFocus \[/);
-  assert.match(line, /seen on screen: tabs \[Vue d'ensemble \| Contact\], sections \[Subordonnés directs \| \(contains a name, hidden\)\]/);
+  assert.match(line, /seen on screen: tabs \[Vue d'ensemble \| Contact\], sections \[Subordonnés directs \| «…» «…»\]/);
   assert.doesNotMatch(line, /Martin/);
   assert.ok(line.length < 700, `short enough (${line.length})`);
 });
@@ -313,17 +313,17 @@ test('selectors route: GET returns { override, effective }; PUT saves and the cr
   assert.deepEqual(json(res).override, {});
   assert.deepEqual(json(res).effective.labels, CONFIG.labels);
 
-  const override = { labels: { orgTab: ['organi[sz]a', 'equipe'] }, profileCardTriggers: ['[data-x]'] };
+  const override = { labels: { orgTab: ['équipe', 'a.b'] }, profileCardTriggers: ['[data-x]'] };
   res = await call(env.router, 'PUT', path, override);
   assert.equal(res.status, 200, res.body);
   assert.deepEqual(json(res).override, override);
   assert.deepEqual(json(res).warnings, []);
-  assert.deepEqual(json(res).effective.labels.orgTab, ['organi[sz]a', 'equipe']);
+  assert.deepEqual(json(res).effective.labels.orgTab, ['équipe', 'a\\.b'], 'plain text, escaped into regex sources');
   assert.deepEqual(json(res).effective.labels.sectionFocus, CONFIG.labels.sectionFocus, 'other lists keep the defaults');
   assert.deepEqual(json(res).effective.profileCardTriggers, ['[data-x]']);
 
   const effective = await env.store.withCompanySelectors(structuredClone(CONFIG), slug);
-  assert.deepEqual(effective.labels.orgTab, ['organi[sz]a', 'equipe']);
+  assert.deepEqual(effective.labels.orgTab, ['équipe', 'a\\.b']);
   assert.deepEqual(effective.labels.backButton, CONFIG.labels.backButton);
 
   for (const clear of [{}, 'null']) {
@@ -366,9 +366,8 @@ test('selectors route: PUT validation answers 400 with a clear message', OPTS, a
   await bad({ labels: [] }, /"labels" must be an object/);
   await bad({ labels: { orgTab: 'organiza' } }, /labels\.orgTab must be a list of strings/);
   await bad({ labels: { orgTab: ['ok', 3] } }, /labels\.orgTab must be a list of strings/);
-  await bad({ labels: { orgTab: ['organi(za'] } }, /labels\.orgTab\[0\] is not a valid regular expression/);
-  await bad({ labels: { orgTab: ['fine', ''] } }, /labels\.orgTab\[1\] must not be empty/);
-  await bad({ labels: { orgTab: ['(a+)+$'] } }, /nested quantifier/);
+  await bad({ labels: { orgTab: ['fine', ''] } }, /labels\.orgTab\[1\] must be at least 2 characters/);
+  await bad({ labels: { orgTab: [' x '] } }, /labels\.orgTab\[0\] must be at least 2 characters/);
   await bad({ profileCardTriggers: 'x' }, /"profileCardTriggers" must be a list of strings/);
   await bad({ profileCardTriggers: [1] }, /"profileCardTriggers" must be a list of strings/);
   await bad({ teamsUrl: ['x'] }, /"teamsUrl" must be a string/);
@@ -380,7 +379,7 @@ test('selectors route: PUT validation answers 400 with a clear message', OPTS, a
   assert.equal(huge.status, 413);
   assert.match(json(huge).error, /too large/);
   assert.equal(
-    (await call(env.router, 'PUT', path, { labels: { orgTab: ['organi[sz]a'] } })).status,
+    (await call(env.router, 'PUT', path, { labels: { orgTab: ['organisation'] } })).status,
     200,
     'a good one still saves after the bad ones',
   );
@@ -388,4 +387,118 @@ test('selectors route: PUT validation answers 400 with a clear message', OPTS, a
 
 test('validateOverride accepts the shipped config as an override', OPTS, () => {
   assert.deepEqual(validateOverride({ ...CONFIG }, CONFIG), { warnings: [] });
+});
+
+/* --- review fixes ------------------------------------------------------------ */
+
+test('override entries are plain text: regex syntax is matched literally', OPTS, async () => {
+  const env = routerEnv();
+  const slug = await company(env);
+  const path = `/api/companies/${slug}/selectors`;
+  const evil = ['(a|aa)+$', '(?<n>a)|(?<n>b)', '.*', '[a', 'x{2,'];
+  const res = await call(env.router, 'PUT', path, { labels: { orgTab: evil } });
+  assert.equal(res.status, 200, res.body);
+  const effective = await env.store.withCompanySelectors(structuredClone(CONFIG), slug);
+  const rx = makeLabels(effective.labels).rx.orgTab;
+  assert.equal(rx.test('Team'), false, '.* does not match everything');
+  assert.equal(rx.test('aaaaaaaaaaaaaaaaaaaaaaaa!'), false, '(a|aa)+$ is not a pattern');
+  assert.equal(rx.test('my (a|aa)+$ tab'), true, 'but the text itself matches');
+  assert.equal(rx.test('x (?<n>a)|(?<n>b) y'), true, 'duplicate named groups are just characters');
+  assert.equal(rx.test('A.* B'), true);
+  assert.equal(rx.test('MY [A TAB'), true, 'case-insensitive substring');
+  // and the in-page function builds a RegExp from these without throwing
+  install(`<section aria-label="Mitarbeiter (a|aa)+$"><ul>${person('Bernard, Anne', 'X', 'View profile')}</ul></section>`);
+  const out = readOrgPanel(wire(makeLabels({ ...effective.labels, sectionDirectReports: effective.labels.orgTab }).panel));
+  assert.equal(out.sectionsSeen.length, 1);
+});
+
+test('override entries shorter than 2 characters after trimming are refused', OPTS, () => {
+  for (const bad of ['', ' ', 'a', ' b ']) {
+    assert.match(validateOverride({ labels: { orgTab: [bad] } }, CONFIG).error, /at least 2 characters/);
+  }
+  assert.deepEqual(validateOverride({ labels: { orgTab: ['ab'] } }, CONFIG), { warnings: [] });
+});
+
+test('labelDiagnostics redacts names: first word kept, capitalised words and known names hidden', OPTS, async () => {
+  assert.equal(redactLabel('Works with Ana Braga'), 'Works with «…» «…»');
+  assert.equal(redactLabel('Subordonnés directs'), 'Subordonnés directs');
+  assert.equal(redactLabel('Trabalha com Álvaro Éder'), 'Trabalha com «…» «…»');
+  assert.equal(redactLabel('Direct reports of ana', ['ana']), 'Direct reports of «…»');
+  assert.equal(redactLabel('x'.repeat(60)).length, 40);
+  const L = makeLabels(CONFIG.labels);
+  const page = { evaluate: async () => ['Contact'] };
+  const line = await labelDiagnostics(page, L, { sections: true, seenSections: ['Works with Ana Braga', 'Subordonnés directs'] });
+  assert.match(line, /sections \[Works with «…» «…» \| Subordonnés directs\]/);
+  assert.doesNotMatch(line, /Braga/);
+});
+
+test('the French direct-reports "show more" is not irrelevant, "Show more apps" still is', OPTS, () => {
+  const l = makeLabels(CONFIG.labels);
+  assert.equal(l.rx.irrelevantMore.test('Afficher plus de rapports directs'), false);
+  assert.equal(l.rx.irrelevantMore.test('Mostrar más informes directos'), false);
+  for (const junk of ['Show more apps', 'Exibir mais aplicativos', 'Afficher plus d’applications', 'Mostrar más aplicaciones', 'Show more files']) {
+    assert.equal(l.rx.irrelevantMore.test(junk), true, junk);
+  }
+  assert.equal(makeLabels(undefined).rx.irrelevantMore.test('Show more reports'), false);
+});
+
+test('mapFields: "Adresse e-mail" is an e-mail, never the office; Bureau is the office', OPTS, () => {
+  const m = mapFields({ 'Adresse e-mail': 'a@b.com', Bureau: 'Paris 3' }, CONFIG.labels);
+  assert.equal(m.officeLocation, 'Paris 3');
+  assert.deepEqual(m.extras, {});
+  assert.equal(mapFields({ 'Adresse e-mail': 'a@b.com' }, CONFIG.labels).officeLocation, undefined);
+  assert.equal(mapFields({ 'Correo electrónico': 'a@b.com', 'Dirección de correo': 'a@b.com' }, CONFIG.labels).officeLocation, undefined);
+  assert.equal(mapFields({ 'Adresse postale': 'Rue 1' }, CONFIG.labels).officeLocation, 'Rue 1');
+});
+
+test('classifyLines: "Chef de bureau d\'études" stays a job title; unité is a location despite the accent', OPTS, () => {
+  const l = classifyLines(["Chef de bureau d'études", 'Unité Paris Nord'], 'X', CONFIG.labels);
+  assert.equal(l.jobTitle, "Chef de bureau d'études");
+  assert.equal(l.officeLocation, 'Unité Paris Nord');
+  assert.equal(classifyLines(['Unités mixtes'], 'X', CONFIG.labels).officeLocation, undefined, 'no match inside a longer word');
+  assert.equal(classifyLines(['Sede Madrid'], 'X', CONFIG.labels).officeLocation, 'Sede Madrid');
+});
+
+test('an empty or invalid list falls back to the shipped labels, so FR/ES survive', OPTS, async () => {
+  assert.deepEqual(resolveLabels({ orgTab: [] }, CONFIG.labels).orgTab, CONFIG.labels.orgTab);
+  assert.deepEqual(makeLabels({ orgTab: ['('] }, CONFIG.labels).src.orgTab, CONFIG.labels.orgTab);
+  const env = routerEnv();
+  const slug = await company(env);
+  await env.store.setSelectors(slug, { labels: { orgTab: [], sectionFocus: ['  '] } });
+  const effective = await env.store.withCompanySelectors(structuredClone(CONFIG), slug);
+  assert.deepEqual(effective.labels.orgTab, CONFIG.labels.orgTab);
+  assert.equal(makeLabels(effective.labels).rx.orgTab.test('Organisation'), true);
+  assert.equal(makeLabels(effective.labels).rx.orgTab.test('Organización'), true);
+});
+
+test('PUT selectors answers 409 while a crawl is running; GET still works', OPTS, async () => {
+  const chrome = makeChrome({ tabs: [{ id: 1, url: 'https://teams.microsoft.com/v2/', windowId: 1 }] });
+  const store = createStore({ area: chrome.storage.local });
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const router = createRouter({
+    chromeApi: chrome, store,
+    loadBaseConfig: async () => structuredClone(CONFIG),
+    createPage: () => ({ url: () => 'https://teams.microsoft.com/v2/', goto: async () => {}, driver: { detach: async () => {}, setTrustedAvailable() {}, canEscalate: () => false } }),
+    findTeamsTab: async (api) => (await api.tabs.query({}))[0],
+    waitForLogin: async () => true,
+    crawlOrgDom: async () => { await gate; return { total: 1, visited: 1 }; },
+    setIntervalFn: () => 0, clearIntervalFn: () => {},
+  });
+  const env = { router, store };
+  const slug = await company(env);
+  const path = `/api/companies/${slug}/selectors`;
+  const start = await call(router, 'POST', '/api/crawl', { seed: 'a.b@c.com', depth: 1 });
+  assert.equal(start.status, 200, start.body);
+  const put = await call(router, 'PUT', path, { labels: { orgTab: ['équipe'] } });
+  assert.equal(put.status, 409, put.body);
+  assert.match(json(put).error, /crawl is in progress/);
+  assert.equal(await store.getSelectors(slug), undefined);
+  assert.equal((await call(router, 'GET', path)).status, 200);
+  release();
+  for (let i = 0; i < 50; i += 1) {
+    if ((await call(router, 'PUT', path, { labels: { orgTab: ['équipe'] } })).status === 200) break;
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  assert.deepEqual((await store.getSelectors(slug)).labels.orgTab, ['équipe']);
 });

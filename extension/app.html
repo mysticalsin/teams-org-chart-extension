@@ -90,7 +90,9 @@
     If your Teams uses other words, add them for <b id="advanced-company">this company</b> below. Only the lists you
     write are replaced; the rest keep the built-in words. After a failed crawl, the step-by-step log has a
     <i>labels tried / seen on screen</i> line with the exact tab and section names to copy.</p>
-    <p class="help">Example: <code>{"labels": {"orgTab": ["organi[sz]a(c|t|ç)?", "equipe"]}}</code></p>
+    <p class="help">Type the words exactly as they appear in your Teams, as a JSON list; no special syntax (characters such as
+    <code>.</code> or <code>(</code> are plain text, case does not matter). Example:
+    <code>{"labels": {"orgTab": ["Équipe"]}}</code></p>
     <label class="visually-hidden" for="advanced-json">Selectors override (JSON)</label>
     <textarea id="advanced-json" class="advanced__json" rows="8" spellcheck="false" autocomplete="off" autocapitalize="off">{}</textarea>
     <div class="advanced__buttons">

@@ -57,17 +57,17 @@ For a rollout to a whole team, IT can install it silently.
 - **Teams is not in English or Portuguese, or the crawl cannot find the Organization tab or the sections.** The crawl finds them by their on-screen words, which depend on the language of your Teams account. English, Portuguese, French and Spanish are built in; French and Spanish are not yet verified on a live tenant. You can fix the words yourself, per company:
   1. Run the crawl once and press **show the step by step**. When the tab or the sections are not found, a line starts with `labels tried:` and ends with `seen on screen:`. It lists the words the crawl looked for and the tab names and section names Teams actually shows. It never contains people's names.
   2. Open **Advanced: Teams language and labels** (under the start form), with the right company active.
-  3. Type an override in the box and press **Save**. Only the lists you write are replaced, the others keep the built-in words. Each entry is a regular expression, matched without regard to upper or lower case. Example, for a Teams that calls the tab "Équipe" and the reports section "Collaborateurs directs":
+  3. Type an override in the box and press **Save**. Only the lists you write are replaced, the others keep the built-in words. Type the words exactly as they appear in your Teams, as a JSON list: no special syntax, upper or lower case does not matter, and every entry needs at least 2 characters. Example, for a Teams that calls the tab "Équipe" and the reports section "Collaborateurs directs":
 
      ```
      {
        "labels": {
-         "orgTab": ["organi[sz]a(c|t|ç)?", "[ée]quipe"],
-         "sectionDirectReports": ["collaborateurs directs"]
+         "orgTab": ["Équipe"],
+         "sectionDirectReports": ["Collaborateurs directs"]
        }
      }
      ```
-  4. **Save** tells you at once if something is wrong (not JSON, not a list of strings, a pattern that is not a valid regular expression, too long). **Show built-in labels** shows every list and its current words, so you know the key names (`orgTab`, `backButton`, `sectionManagers`, `sectionFocus`, `sectionDirectReports`, `sectionPeers`, `viewProfile`, `showMore`, `chatTabs`, `presence`, `detailLabels` and a few more). **Reset** removes your override. The next crawl picks the change up, no reload needed.
+  4. **Save** tells you at once if something is wrong (not JSON, not a list of strings, an entry that is too short or too long). **Show built-in labels** shows every list and its current words, so you know the key names (`orgTab`, `backButton`, `sectionManagers`, `sectionFocus`, `sectionDirectReports`, `sectionPeers`, `viewProfile`, `showMore`, `chatTabs`, `presence`, `detailLabels` and a few more). **Reset** removes your override. The next crawl picks the change up, no reload needed.
 - **"The profile card did not open."** Teams was slow or the labels differ. Check you are on the Teams web app (not the desktop app), signed in, and that the seed e-mail is correct. Try again with depth 1.
 - **"A crawl is already running" (the lock).** Only one run at a time. If you closed the panel mid-run, wait about 30 seconds: the lock expires by itself. Or open the panel and press **Stop**.
 - **Nothing happens when I click the icon.** Open a Teams tab first, then click the icon.

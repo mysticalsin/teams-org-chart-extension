@@ -26,7 +26,7 @@ export const LEGACY_LABELS = {
   menuProfile: ['perfil', 'profile'],
   showMore: ['mostrar mais', 'exibir mais', 'show more'],
   irrelevantMore: [
-    'aplicativo', 'app', 'arquivo', 'file', 'mensagem', 'message', 'canal', 'channel',
+    'aplicativo', '\\bapp(s|lications?)?\\b', 'arquivo', 'file', 'mensagem', 'message', 'canal', 'channel',
     'trabalha(ndo|m) com', 'working with',
   ],
   peersMore: ['trabalha(ndo|m) com', 'working with'],
@@ -68,7 +68,10 @@ export const LIMITS = { entryLength: 200, entriesPerList: 150, totalBytes: 40_00
 
 const isString = (v) => typeof v === 'string';
 
-/** Is this entry something we can build a RegExp from, without a ReDoS-shaped pattern? */
+/**
+ * Is this a usable regex SOURCE? Only for trusted lists (the shipped config): a
+ * company override is plain text and goes through escapeText() instead.
+ */
 function entryProblem(source) {
   if (!isString(source)) return 'must be a string';
   if (!source.trim()) return 'must not be empty (an empty pattern matches everything)';
@@ -78,11 +81,33 @@ function entryProblem(source) {
   } catch (error) {
     return `is not a valid regular expression (${error.message.replace(/^Invalid regular expression: /, '')})`;
   }
-  // A quantified group that itself holds a quantifier, like (a+)+ : catastrophic backtracking.
-  if (/\([^)]*[+*][^)]*\)\s*[+*{]/.test(source)) {
-    return 'has a nested quantifier such as (a+)+, which can freeze the page; rewrite it without one';
-  }
   return undefined;
+}
+
+/** A plain-text override entry as a regex source: every character literal. */
+export const escapeText = (text) => String(text).trim().replace(/[.*+?^${}()|[\]\\\/-]/g, '\\$&');
+
+/** Why this plain-text entry is refused, or undefined. */
+function textProblem(text) {
+  if (!isString(text)) return 'must be a string';
+  if (text.trim().length < 2) return 'must be at least 2 characters long after trimming';
+  if (text.length > LIMITS.entryLength) return `is longer than ${LIMITS.entryLength} characters`;
+  return undefined;
+}
+
+/**
+ * A company's label override (plain words) laid over the shipped labels: entries
+ * are trimmed and escaped, and a list that ends up empty keeps the shipped one.
+ */
+export function mergeLabelOverride(baseLabels, overrideLabels) {
+  const merged = { ...baseLabels };
+  for (const key of LABEL_KEYS) {
+    const list = overrideLabels?.[key];
+    if (!Array.isArray(list)) continue;
+    const sources = list.filter((t) => isString(t) && !textProblem(t)).map(escapeText);
+    if (sources.length) merged[key] = sources;
+  }
+  return merged;
 }
 
 /**
@@ -93,7 +118,7 @@ function entryProblem(source) {
  */
 export function validateOverride(override, base = {}) {
   if (!override || typeof override !== 'object' || Array.isArray(override)) {
-    return { error: 'the override must be a JSON object, for example {"labels": {"orgTab": ["organi[sz]a"]}}' };
+    return { error: 'the override must be a JSON object, for example {"labels": {"orgTab": ["Organisation"]}}' };
   }
   if (JSON.stringify(override).length > LIMITS.totalBytes) {
     return { error: `the override is larger than ${LIMITS.totalBytes} characters` };
@@ -104,7 +129,7 @@ export function validateOverride(override, base = {}) {
     if (key.startsWith('_')) continue; // notes
     if (key === 'labels') {
       if (!value || typeof value !== 'object' || Array.isArray(value)) {
-        return { error: '"labels" must be an object whose values are lists of regular expressions' };
+        return { error: '"labels" must be an object whose values are lists of words' };
       }
       for (const [name, list] of Object.entries(value)) {
         if (name.startsWith('_')) continue;
@@ -119,7 +144,7 @@ export function validateOverride(override, base = {}) {
           return { error: `labels.${name} has more than ${LIMITS.entriesPerList} entries` };
         }
         for (const [i, source] of list.entries()) {
-          const problem = entryProblem(source);
+          const problem = textProblem(source);
           if (problem) return { error: `labels.${name}[${i}] ${problem}` };
         }
         if (list.length === 0) warnings.push(`labels.${name} is empty, so the built-in list is used`);
@@ -148,11 +173,12 @@ export function validateOverride(override, base = {}) {
  * The label lists to use: configured entries (invalid ones dropped), the
  * Portuguese/English words for any key that is missing or ends up empty.
  */
-export function resolveLabels(labels) {
+export function resolveLabels(labels, fallback = undefined) {
   const out = {};
   for (const key of LABEL_KEYS) {
     const configured = Array.isArray(labels?.[key]) ? labels[key].filter((s) => !entryProblem(s)) : [];
-    out[key] = configured.length ? configured : [...LEGACY_LABELS[key]];
+    const shipped = Array.isArray(fallback?.[key]) ? fallback[key].filter((s) => !entryProblem(s)) : [];
+    out[key] = configured.length ? configured : shipped.length ? shipped : [...LEGACY_LABELS[key]];
   }
   return out;
 }
@@ -166,8 +192,10 @@ export function labelRx(sources, shape = 'plain') {
   const list = (sources ?? []).filter((s) => isString(s) && s);
   if (!list.length) return /(?!)/;
   const body = list.map((s) => `(?:${s})`).join('|');
-  const wrapped = shape === 'whole' ? `^(?:${body})$` : shape === 'word' ? `\\b(?:${body})\\b` : body;
-  return new RegExp(wrapped, 'i');
+  // JS \b only knows ASCII letters, so "unité" would never end on a boundary:
+  // a word is delimited by "no letter or digit next to it" (needs the u flag).
+  if (shape === 'word') return new RegExp(`(?<![\\p{L}\\d_])(?:${body})(?![\\p{L}\\d_])`, 'iu');
+  return new RegExp(shape === 'whole' ? `^(?:${body})$` : body, 'i');
 }
 
 const pick = (src, keys) => Object.fromEntries(keys.map((k) => [k, src[k]]));
@@ -176,8 +204,8 @@ const pick = (src, keys) => Object.fromEntries(keys.map((k) => [k, src[k]]));
  * Everything the crawler needs from a configuration: the resolved sources, the
  * ready RegExps for Node-side use and the small JSON argument for each in-page function.
  */
-export function makeLabels(rawLabels) {
-  const src = resolveLabels(rawLabels);
+export function makeLabels(rawLabels, fallback = undefined) {
+  const src = resolveLabels(rawLabels, fallback);
   return {
     src,
     rx: {

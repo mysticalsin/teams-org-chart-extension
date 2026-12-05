@@ -534,10 +534,12 @@ export function mapFields(fields = {}, labels = undefined) {
   const department = labelRx(src.departmentLabels);
   const office = labelRx(src.officeLabels);
   const title = labelRx(src.titleLabels);
-  const find = (pattern) => {
-    const pair = Object.entries(fields).find(([label]) => pattern.test(label));
+  const find = (pattern, except = undefined) => {
+    const pair = Object.entries(fields).find(([label]) => pattern.test(label) && !except?.test(label));
     return pair ? pair[1] : undefined;
   };
+  // "Adresse e-mail" is an address, but not the office's.
+  const email = labelRx(src.emailLabels);
 
   const recognized = labelRx([
     ...src.phoneLabels, ...src.emailLabels, ...src.departmentLabels, ...src.officeLabels, ...src.titleLabels,
@@ -548,7 +550,7 @@ export function mapFields(fields = {}, labels = undefined) {
     // The label matters: "Telefone comercial" and "Celular" are different things.
     phoneLabel: Object.keys(fields).find((r) => phone.test(r)),
     department: find(department),
-    officeLocation: find(office),
+    officeLocation: find(office, email),
     jobTitle: find(title),
     extras: Object.fromEntries(Object.entries(fields).filter(([r]) => !recognized.test(r))),
   };

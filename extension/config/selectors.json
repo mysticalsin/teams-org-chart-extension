@@ -142,7 +142,7 @@
     ],
     "irrelevantMore": [
       "aplicativo",
-      "app",
+      "\\bapp(s|lications?)?\\b",
       "arquivo",
       "file",
       "mensagem",
@@ -155,7 +155,9 @@
       "archivo",
       "mensaje",
       "travaill\\w* avec",
-      "trabaj\\w* con"
+      "trabaj\\w* con",
+      "aplicaciones",
+      "applications"
     ],
     "peersMore": [
       "trabalha(ndo|m) com",
@@ -282,10 +284,10 @@
       "endere[cç]o",
       "bureau",
       "emplacement",
-      "adresse",
+      "adresse postale",
       "oficina",
       "ubicaci[oó]n",
-      "direcci[oó]n",
+      "direcci[oó]n postal",
       "cargo",
       "t[ií]tulo",
       "title",
@@ -364,10 +366,10 @@
       "endere[cç]o",
       "bureau",
       "emplacement",
-      "adresse",
+      "adresse postale",
       "oficina",
       "ubicaci[oó]n",
-      "direcci[oó]n"
+      "direcci[oó]n postal"
     ],
     "titleLabels": [
       "cargo",
@@ -390,7 +392,6 @@
       "sede",
       "hq",
       "unidade",
-      "bureau",
       "si[eè]ge",
       "unit[ée]",
       "france",

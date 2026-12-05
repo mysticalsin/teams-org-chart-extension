@@ -317,7 +317,7 @@ async function openProfileCardOnce(page, config, onStep, memory = {}) {
     // up here, and that is the difference between a wrong trigger and a tenant
     // that hides the org chart.
     const tabs = await visibleTabs(page);
-    if (tabs.length) onStep(`   tabs on screen after it: ${tabs.join(' | ')}`);
+    if (tabs.length) onStep(`   tabs on screen after it: ${tabs.map((t) => redactLabel(t)).join(' | ')}`);
     await page.keyboard.press('Escape').catch(() => {});
     // Closing a popup with Escape does not take half a second. That was 600ms
     // paid on every wrong attempt, with nothing waiting on it.
@@ -408,6 +408,23 @@ async function visibleSections(page) {
  * names, section aria-labels); the focus person's name, when known, is cut out of
  * a section label in case Teams put it there.
  */
+/**
+ * A Teams UI label made safe to print: Teams sometimes puts a person in a label
+ * ("Works with Ana Braga"). Cut at 40 characters, then hide every word after the
+ * first that starts with a capital letter, and any known name word anywhere.
+ */
+export function redactLabel(label, nameWords = []) {
+  const known = new Set(nameWords.map((w) => w.toLowerCase()));
+  return String(label ?? '')
+    .slice(0, 40)
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((word, i) =>
+      known.has(word.toLowerCase().replace(/[^\p{L}]/gu, '')) || (i > 0 && /^\p{Lu}/u.test(word)) ? '«…»' : word,
+    )
+    .join(' ');
+}
+
 export async function labelDiagnostics(page, L, { sections = false, seenSections, name } = {}) {
   const clip = (list) => {
     const text = list.join(' | ');
@@ -417,16 +434,12 @@ export async function labelDiagnostics(page, L, { sections = false, seenSections
   if (sections) {
     tried.push(`sectionFocus [${clip(L.src.sectionFocus)}]`, `sectionDirectReports [${clip(L.src.sectionDirectReports)}]`);
   }
-  const words = (name ?? '').toLowerCase().split(/[^\p{L}]+/u).filter((w) => w.length >= 3);
-  const noName = (label) => {
-    const lower = label.toLowerCase();
-    return words.some((w) => lower.includes(w)) ? '(contains a name, hidden)' : label;
-  };
-  const tabs = await visibleTabs(page);
+  const words = (name ?? '').split(/[^\p{L}]+/u).filter((w) => w.length >= 2);
+  const tabs = (await visibleTabs(page)).map((t) => redactLabel(t, words));
   const seen = [`tabs [${tabs.join(' | ') || 'none'}]`];
   if (sections) {
     const found = seenSections ?? (await visibleSections(page));
-    seen.push(`sections [${found.map((l) => noName(l.slice(0, 32))).join(' | ') || 'none'}]`);
+    seen.push(`sections [${found.map((l) => redactLabel(l, words)).join(' | ') || 'none'}]`);
   }
   return `labels tried: ${tried.join(', ')}; seen on screen: ${seen.join(', ')}`;
 }
@@ -1045,7 +1058,7 @@ export async function crawlOrgDom({
     const reading = await page.evaluate(readOrgPanel, L.panel).catch(() => undefined);
     if (!reading?.focus) {
       step('panel without a person in focus, going back');
-      step(`   ${await labelDiagnostics(page, L, { sections: true, seenSections: reading?.sectionsSeen?.map((l) => l.slice(0, 32)) })}`);
+      step(`   ${await labelDiagnostics(page, L, { sections: true, seenSections: reading?.sectionsSeen, name: reading?.focus?.name })}`);
       return;
     }
 

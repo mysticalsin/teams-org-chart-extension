@@ -532,6 +532,11 @@ export function createRouter(deps) {
       };
       if (method === 'GET') return reply(200, await view());
 
+      // Like the other company writes: a crawl in progress has already read its config.
+      if (state.running || (await lockedByOther())) {
+        return reply(409, { error: 'a crawl is in progress; stop it before changing the labels' });
+      }
+
       // Unlike the other routes the body is the override itself, and null or {} clears it.
       const raw = rawBody ?? '';
       if (raw.length > LIMITS.totalBytes * 2) return reply(413, { error: 'request body too large' });

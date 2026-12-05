@@ -21,6 +21,8 @@
  * synchronous). Here it only queues the write; flush() is awaited at crawl end.
  */
 
+import { mergeLabelOverride } from './labels.js';
+
 /** How many copies to keep. Same limit as legacy. */
 export const MAX_BACKUPS = 10;
 /** Lines kept in the ring buffer that replaces app.log. */
@@ -370,11 +372,12 @@ export function createStore({ area, onError: initialOnError = (error) => console
     const extra = await getSelectors(slug);
     if (!extra || typeof extra !== 'object') return base;
     const merged = { ...base, ...extra };
+    // Override label entries are plain words, escaped here into regex sources.
     // `labels` is one level deeper: an override of one list (orgTab) must not
     // throw away the other lists, which would silently turn them back into
     // the built-in Portuguese/English words.
     const isObject = (v) => v && typeof v === 'object' && !Array.isArray(v);
-    if (isObject(base.labels) && isObject(extra.labels)) merged.labels = { ...base.labels, ...extra.labels };
+    if (isObject(base.labels) && isObject(extra.labels)) merged.labels = mergeLabelOverride(base.labels, extra.labels);
     return merged;
   }
 
