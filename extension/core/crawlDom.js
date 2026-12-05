@@ -136,14 +136,9 @@ export async function waitForFocusChange(page, previous, timeoutMs = 12_000, L =
   if (outcome === 'changed') return true;
   if (outcome !== 'other-tab') return false;
 
-  // The card opened on Overview. The heading says who it is, so the person
-  // can be confirmed without clicking Organization — that click used to
-  // discard the tab the profile fields are on, and the crawl clicked it again
-  // a moment later. If the heading is missing or still the previous person,
-  // open Organization and confirm there, as before.
-  const title = await page.evaluate(cardTitle).catch(() => null);
-  if (title && previous && !isSamePerson(title, previous)) return true;
-
+  // The card left the Organization tab (it usually opens on Overview). Confirm
+  // the switch by the name in focus. The heading alone is not enough: a click
+  // can show the new person and, a moment later, replace the card with the chat.
   await ensureOrgTab(page, L);
   const remaining = Math.max(1000, deadline - Date.now());
   return page
@@ -266,6 +261,8 @@ async function ensureOrgTab(page, L = LEGACY) {
   if ((await tab.getAttribute('aria-selected').catch(() => null)) !== 'true') {
     await tab.click({ timeout: 8000 }).catch(() => {});
     // Ready when the focus section exists, not when the clock says 2.5s.
+    // If the card leaves for the chat, the Organization tab is gone: stop at
+    // once. Waiting out the 10s here is what made a wiped card stall the crawl.
     await page
       .waitForFunction(
         (labels) => {
@@ -273,6 +270,15 @@ async function ensureOrgTab(page, L = LEGACY) {
             const list = Array.isArray(labels?.[key]) ? labels[key].filter((x) => typeof x === 'string' && x) : [];
             return list.length ? list.map((x) => '(?:' + x + ')').join('|') : dflt;
           };
+          const visible = (el) => {
+            const r = el.getBoundingClientRect();
+            return r.width > 2 && r.height > 2;
+          };
+          const ORG = new RegExp(pat('orgTab', 'organiza'), 'i');
+          const orgTab = Array.from(document.querySelectorAll('[role="tab"]')).find(
+            (el) => visible(el) && ORG.test(el.textContent || ''),
+          );
+          if (!orgTab) return true;
           const READY = new RegExp(
             pat('sectionFocus', 'foco|focus') + '|' + pat('sectionDirectReports', 'relat[oó]rios diretos|direct report'),
             'i',
@@ -282,7 +288,7 @@ async function ensureOrgTab(page, L = LEGACY) {
             return r.width > 2 && r.height > 2 && READY.test(s.getAttribute('aria-label') || '');
           });
         },
-        L.ready,
+        { ...L.ready, orgTab: L.src?.orgTab },
         { timeout: 10_000 },
       )
       .catch(() => {});
@@ -1779,6 +1785,12 @@ export async function crawlOrgDom({
       }
     }
     if (!reading?.focus) {
+      // A click can land on the chat (no Organization tab, no person in focus).
+      // Hand it back so the parent returns to its own card and tries once more.
+      if (depth > 0 && openedBy) {
+        step(`   ${openedBy.name}'s card is not a profile (chat, or empty); trying once more from the parent`);
+        return 'desync';
+      }
       step('panel without a person in focus, going back');
       step(`   ${await labelDiagnostics(page, L, { sections: true, seenSections: reading?.sectionsSeen, name: reading?.focus?.name })}`);
       return;

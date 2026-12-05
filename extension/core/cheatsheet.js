@@ -655,6 +655,7 @@ const CLIENT = `
       var role = [];
       if (p.title) role.push(p.title);
       if (p.department) role.push(p.department);
+      if (p.company) role.push(p.company);
       if (role.length) {
         var tt = el('div', 'tt'); text(tt, role.join(' \\u00b7 '));
         body.appendChild(tt);
@@ -674,7 +675,7 @@ const CLIENT = `
         var mg = el('div', 'mg'); text(mg, 'Reports to ' + manager);
         body.appendChild(mg);
       }
-      var tip = [p.name, p.title, p.department, p.email, p.phone, p.location, manager].filter(Boolean);
+      var tip = [p.name, p.title, p.department, p.company, p.email, p.phone, p.location, manager].filter(Boolean);
       tip.push((p.directReportCount || 0) + ' reports');
       btn.title = tip.join('\\n');
       btn.appendChild(avatar); btn.appendChild(body);

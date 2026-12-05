@@ -76,7 +76,7 @@ export function assertFieldCoverage(graph, PEOPLE = DEFAULT_PEOPLE) {
     assert.equal(node.phone, person.phone, `${person.email} phone`);
     assert.equal(node.phoneLabel, 'Mobile', `${person.email} phone type`);
     assert.equal(node.jobTitle, person.title, `${person.email} job title`);
-    assert.equal(node.campos?.Company, 'Contoso', `${person.email} company`);
+    assert.equal(node.company, 'Contoso', `${person.email} company`);
     assert.equal(node.campos?.['Current time'], '11:42 AM', `${person.email} local time`);
     const boss = PEOPLE.find((q) => q.email === person.manager);
     assert.equal(node.campos?.Manager, boss ? displayName(boss) : undefined, `${person.email} manager as shown`);

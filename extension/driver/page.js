@@ -458,7 +458,13 @@ export function createPage(tabId, { chromeApi = globalThis.chrome, log = () => {
       let probing = false;
       try {
         if (waitUntil !== 'load') await exec(markDocument, []).catch(() => {});
+        const before = await url().catch(() => '');
         await chromeApi.tabs.update(tabId, { url: target });
+        // Chrome does not navigate when the tab is already on this URL, so a
+        // recovery deep link to the open chat would never rebuild the page.
+        if (before && before === target && chromeApi.tabs.reload) {
+          await chromeApi.tabs.reload(tabId).catch(() => {});
+        }
         const timedOut = new Promise((_, reject) => {
           if (ms === Infinity) return;
           timer = setTimeout(

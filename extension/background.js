@@ -4,9 +4,10 @@
  * seconds of idleness and would die in the middle of a crawl.
  */
 
-// Clicking the toolbar icon opens the side panel (DESIGN section 2).
+// The toolbar icon opens popup.html (manifest action.default_popup). The side
+// panel is the long-lived workspace the popup opens when a capture starts.
 chrome.sidePanel
-  .setPanelBehavior({ openPanelOnActionClick: true })
+  .setPanelBehavior({ openPanelOnActionClick: false })
   .catch((error) => console.warn(`could not set the side panel behavior: ${error.message}`));
 
 /**

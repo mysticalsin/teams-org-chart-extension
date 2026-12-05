@@ -12,7 +12,7 @@ You need: Google Chrome (or Edge) and a Teams web login (teams.microsoft.com or 
 4. Click **Load unpacked** and pick the unzipped folder (the one that directly contains `manifest.json`).
 5. Click the puzzle-piece icon in the Chrome toolbar and **pin** Teams Org Chart.
 6. Open Teams on the web (teams.microsoft.com or teams.cloud.microsoft) and sign in.
-7. Click the extension icon. The side panel opens on the right.
+7. Click the extension icon. A small popup opens. **Workspace** opens the full side panel.
 
 **Updating:** you will get a new zip. Unzip it, replace the contents of the same folder, then go to `chrome://extensions` and click the round **reload** arrow on the extension. Your companies and data stay.
 
@@ -41,18 +41,18 @@ For a rollout to a whole team, IT can install it silently.
 
 ## First run
 
-1. Click the extension icon in a Teams tab. The side panel opens.
-2. **Create the company** (for example the client's name). A company is only a folder for the data, so two clients do not mix. It uses whatever Teams account Chrome is signed in to. To keep two clients' logins fully apart, use two Chrome profiles.
-3. In **Seed**, type the e-mail address of the person to start from (usually yourself). It must be an e-mail address, not a name.
+1. Open Teams on the web and a person's profile card. Click the extension icon. The popup reads the card that is already on screen (a content script in that tab). It does not call Microsoft Graph.
+2. Click **Workspace** and **create the company** (for example the client's name). A company is only a folder for the data, so two clients do not mix. It uses whatever Teams account Chrome is signed in to. To keep two clients' logins fully apart, use two Chrome profiles.
+3. In the popup, or in **Seed** in the workspace, type the e-mail address of the person to start from (usually yourself). It must be an e-mail address, not a name. The popup fills it in when the card shows one.
 4. Leave **Start from** on **This person** and the depth on **1** for the first run. It is quick and shows that everything works.
-5. Click **Generate org chart**. Watch the progress. Stop is always there.
+5. Click **Capture org chart** in the popup, or **Generate org chart** in the workspace. Watch the progress in the workspace. Stop is always there. Leave the Teams tab open.
 6. When it looks right, run again with more depth.
 
 **To map the whole company, start from the top.** Levels only count **downward** from the starting point. Someone with no direct reports (most people) finds nobody going down, and a manager above you is recorded but never explored. So type your own e-mail, set **Start from** to **The top of the organization** and **How many levels** to **No limit**. The crawl first climbs your manager chain in Teams, then maps everyone below the top person. This can take hours (the cap is 1000 people), and Stop keeps what was already saved. **Their manager**, **2 levels up** and **3 levels up** do the same for a smaller part of the company. If the climb cannot switch to your manager, the run stops with an error that names the step instead of returning a partial chart; allow the debugger permission and run again.
 
 **The "debugger" question and the yellow bar.** Chrome may ask whether the extension can "debug" the Teams tab. This is optional. If you say **Yes**, Chrome shows a yellow bar ("Teams Org Chart started debugging this browser") during the run, and the clicks are more reliable. If you say **No**, it still works with plain clicks. The yellow bar goes away when the run ends. Do not close it by hand during a run.
 
-**Export.** Use **Export cheat sheet** for the interactive organigram (HTML) or **Export Excel** for the people and reporting lines (xlsx). **Export CSV** and **Export JSON** are the same capture in the older formats. The files land in your Downloads folder. A field that was not on the Teams card is left blank.
+**Export.** The popup's **Excel** and **Organigram** buttons download the workbook and the HTML organigram. In the workspace, **Export cheat sheet** is the same organigram and **Export Excel** is the same workbook. **Export CSV** and **Export JSON** are the older formats. A field that was not on the Teams card is left blank.
 
 ## Troubleshooting
 

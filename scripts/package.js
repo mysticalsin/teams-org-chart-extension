@@ -31,6 +31,10 @@ export const EXTENSION_DIR = join(REPO, 'extension');
 export const INCLUDE = [
   'manifest.json',
   'background.js',
+  'content.js',
+  'popup.html',
+  'popup.js',
+  'popup.css',
   'app.html',
   'app.js',
   'app.css',
@@ -146,9 +150,12 @@ function validate(files) {
   const manifestPaths = [
     manifest.background?.service_worker,
     manifest.side_panel?.default_path,
+    manifest.action?.default_popup,
     manifest.options_page,
     ...Object.values(manifest.icons ?? {}),
     ...Object.values(manifest.action?.default_icon ?? {}),
+    ...(manifest.content_scripts ?? []).flatMap((block) => [...(block.js ?? []), ...(block.css ?? [])]),
+    ...(manifest.web_accessible_resources ?? []).flatMap((block) => (block.resources ?? []).filter((file) => !file.includes('*'))),
   ].filter(Boolean);
   for (const p of manifestPaths) if (!byName.has(p)) problems.push(`manifest references ${p}, which is not in the package`);
 

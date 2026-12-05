@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Teams Org Chart</title>
+<link rel="stylesheet" href="popup.css">
+</head>
+<body>
+<header>
+  <img src="icons/icon-32.png" width="32" height="32" alt="">
+  <div>
+    <h1>Teams Org Chart</h1>
+    <p>Reads the org chart already on your Teams tab. Nothing leaves this browser.</p>
+  </div>
+</header>
+<p id="status" role="status">Looking at the Teams tab…</p>
+<form id="capture-form">
+  <label for="seed">Starting person's e-mail</label>
+  <input id="seed" type="email" placeholder="first.last@company.com" autocomplete="off" required>
+  <label for="depth">Levels down</label>
+  <select id="depth">
+    <option value="1">1</option>
+    <option value="2" selected>2</option>
+    <option value="3">3</option>
+    <option value="unlimited">No limit</option>
+  </select>
+  <label class="check"><input id="full" type="checkbox" checked> Open each profile (e-mail, phone, location)</label>
+  <button class="primary" type="submit">Capture org chart</button>
+</form>
+<div class="row">
+  <button type="button" id="open-workspace">Workspace</button>
+  <button type="button" id="download-xlsx">Excel</button>
+  <button type="button" id="download-html">Organigram</button>
+</div>
+<script type="module" src="popup.js"></script>
+</body>
+</html>

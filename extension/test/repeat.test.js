@@ -42,7 +42,9 @@ async function capture() {
     };
     const page = createPage(7, { chromeApi, platform: 'MacIntel' });
     page.goto = async (url) => {
-      w.location.hash = url.slice(url.indexOf('#'));
+      const hash = url.slice(url.indexOf('#'));
+      if (w.location.hash === hash) w.location.hash = '#/';
+      w.location.hash = hash;
       await new Promise((resolve) => setTimeout(resolve, 20));
     };
     bindStore(createStore({ area: makeArea() }), 'acme');

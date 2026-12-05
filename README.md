@@ -1,6 +1,6 @@
 # Teams Org Chart (Chrome extension)
 
-A Chrome extension that maps a company's org chart from Teams on the web. It runs in the side panel, uses your own signed-in Teams session, keeps all data in the browser, and exports an Excel workbook and an interactive organigram. CSV and JSON are still there too.
+A Manifest V3 Chrome extension. Load the `extension/` folder unpacked. The toolbar popup starts a capture, a content script reads the Teams profile card already on screen, and the side panel keeps the local graph. Excel and the HTML organigram download from the popup or the workspace. It uses your own signed-in Teams session. CSV and JSON are still there too.
 
 This is the extension port of the v0.3.1 desktop tool. The `legacy/` folder is that v0.3.1 code, kept unchanged as the reference.
 

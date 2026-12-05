@@ -524,8 +524,8 @@ export const readPersonDetails = (arg = null) => {
   // whose address it is, as opposed to any address that merely appears in the text.
   const labeledEmails = [];
   for (const [label, value] of Object.entries(fields)) {
-    // match(), not test(): PHONE_REGEX is global, and test() would remember lastIndex.
-    if (PHONE_LABEL.test(label) && (value.match(PHONE_REGEX) ?? []).length) phones.add(value);
+    // A fresh pattern each time: a global regex would remember lastIndex and drop the next number.
+    if (PHONE_LABEL.test(label) && phonesIn(value).length) phones.add(value);
     if (EMAIL_LABEL.test(label)) {
       for (const found of value.match(EMAIL_REGEX) ?? []) {
         emails.add(found.toLowerCase());

@@ -1238,6 +1238,36 @@
       try { localStorage.setItem(START_KEY, startFromEl.value); } catch (e) { /* not remembered */ }
     });
 
+    function applyPending(pending) {
+      if (!pending || !pending.seed || applyPending.used) return;
+      applyPending.used = true;
+      document.getElementById('seed').value = pending.seed;
+      var depthEl = document.getElementById('depth');
+      if (pending.depth && Array.prototype.some.call(depthEl.options, function (o) { return o.value === String(pending.depth); })) {
+        depthEl.value = String(pending.depth);
+      }
+      if (pending.startFrom != null && Array.prototype.some.call(startFromEl.options, function (o) { return o.value === String(pending.startFrom); })) {
+        startFromEl.value = String(pending.startFrom);
+      }
+      document.getElementById('full').checked = pending.full !== false;
+      if (typeof form.requestSubmit === 'function') form.requestSubmit();
+      else form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    }
+    if (window.chrome && chrome.storage && chrome.storage.session && typeof chrome.storage.session.get === 'function') {
+      chrome.storage.session.get('pending-capture').then(function (bag) {
+        var pending = bag && bag['pending-capture'];
+        if (!pending) return;
+        chrome.storage.session.remove('pending-capture');
+        applyPending(pending);
+      }).catch(function () {});
+    }
+    if (window.chrome && chrome.runtime && chrome.runtime.onMessage) {
+      chrome.runtime.onMessage.addListener(function (message) {
+        if (!message || message.type !== 'toc-pending-capture') return;
+        applyPending(message.capture);
+      });
+    }
+
     form.addEventListener('submit', function (event) {
       event.preventDefault();
       var seed = document.getElementById('seed').value.trim();

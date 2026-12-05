@@ -53,7 +53,7 @@
       more: 'Show more', overview: 'Overview', contact: 'Contact', organization: 'Organization',
       profile: 'Profile', chat: 'Chat', shared: 'Shared', notes: 'Notes', storyline: 'Storyline',
       present: 'Available', email: 'Email', phone: 'Work phone', office: 'Office', department: 'Department',
-      mobile: 'Mobile phone', jobTitle: 'Job title', company: 'Company', manager: 'Manager',
+      mobile: 'Mobile', jobTitle: 'Job title', company: 'Company', manager: 'Manager',
       localTime: 'Your local time', signedIn: 'Signed in as ',
     },
     fr: {
@@ -62,7 +62,7 @@
       more: 'Afficher plus', overview: "Vue d'ensemble", contact: 'Contact', organization: 'Organisation',
       profile: 'Profil', chat: 'Conversation', shared: 'Partag\u00e9', notes: 'Notes', storyline: 'Storyline',
       present: 'Disponible', email: 'E-mail', phone: 'T\u00e9l\u00e9phone professionnel', office: 'Bureau', department: 'Service',
-      mobile: 'T\u00e9l\u00e9phone mobile', jobTitle: 'Titre', company: 'Soci\u00e9t\u00e9', manager: 'Responsable',
+      mobile: 'Mobile', jobTitle: 'Titre', company: 'Soci\u00e9t\u00e9', manager: 'Responsable',
       localTime: 'Heure locale', signedIn: 'Connect\u00e9 en tant que ',
     },
   };
