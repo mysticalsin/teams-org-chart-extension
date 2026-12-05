@@ -50,3 +50,25 @@ export function assertCsv(buffer, graph, PEOPLE = DEFAULT_PEOPLE) {
     PEOPLE.map((p) => p.email).sort(),
   );
 }
+
+/**
+ * Field coverage on the REAL card layout (options.realCardLayout): every fixture person has
+ * the e-mail and phone (the "Mobile" row) of their own card, the labelled extras, and nobody
+ * carries the signed-in user's decoy address anywhere.
+ */
+export function assertFieldCoverage(graph, PEOPLE = DEFAULT_PEOPLE) {
+  for (const person of PEOPLE) {
+    const node = values(graph).find((p) => p.email === person.email);
+    assert.ok(node, `${person.email} mapped with its e-mail`);
+    assert.equal(node.phone, person.phone, `${person.email} phone`);
+    assert.equal(node.phoneLabel, 'Mobile', `${person.email} phone type`);
+    assert.equal(node.jobTitle, person.title, `${person.email} job title`);
+    assert.equal(node.campos?.Company, 'Contoso', `${person.email} company`);
+    assert.equal(node.campos?.['Current time'], '11:42 AM', `${person.email} local time`);
+    const boss = PEOPLE.find((q) => q.email === person.manager);
+    assert.equal(node.campos?.Manager, boss ? displayName(boss) : undefined, `${person.email} manager as shown`);
+  }
+  for (const node of values(graph)) {
+    assert.ok(!JSON.stringify(node).includes(ME), `${node.displayName} carries the signed-in user's address`);
+  }
+}

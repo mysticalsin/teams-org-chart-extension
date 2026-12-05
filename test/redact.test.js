@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   maskUrl, maskSegment, shapeOf, inspectBody, redactLabel, ariaPattern, nameWordsOf, undouble,
-  scrubDeep, assertClean, hash,
+  scrubDeep, assertClean, hash, declaredCount, classifyClickError,
 } from '../scripts/lib/redact.js';
 
 const GUID = '123e4567-e89b-12d3-a456-426614174000';
@@ -158,4 +158,15 @@ test('assertNoPhone and assertOutputsClean refuse dirty output', () => {
   assert.throws(() => assertNoPhone('call +55 11 99999-9999'), /phone/);
   assert.throws(() => assertOutputsClean({ a: 'x seed.person' }, [], 'seed.person@corp.com'), /name/);
   assert.throws(() => assertOutputsClean({ a: 'mail x@y.com' }, [], 'z@z.com'), /email/);
+});
+
+test('declaredCount reads the header count and classifyClickError names the failure class', () => {
+  assert.equal(declaredCount('Direct reports (13)'), 13);
+  assert.equal(declaredCount('Relat\u00f3rios diretos: 7'), 7);
+  assert.equal(declaredCount('no count here', 'Reports (2)'), 2);
+  assert.equal(declaredCount('Direct reports'), null);
+  assert.equal(classifyClickError('Element is not attached to the DOM'), 'vanished');
+  assert.equal(classifyClickError('<div> intercepts pointer events'), 'intercepted');
+  assert.equal(classifyClickError('Timeout 3000ms exceeded.'), 'timeout');
+  assert.equal(classifyClickError(''), 'none');
 });

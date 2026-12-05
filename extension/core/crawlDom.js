@@ -16,9 +16,14 @@
 import {
   downloadPhotos,
   readOrgPanel,
+  scrollReportsPanel,
+  tagReport,
   readPersonDetails,
-  pickEmail,
+  chooseEmail,
+  explainEmails,
   isSamePerson,
+  isSameFocus,
+  sharesName,
   classifyLines,
   mapFields,
 } from './scrape.js';
@@ -31,7 +36,7 @@ import {
 } from './identity.js';
 import { saveGraph, upsertPerson, applyRelation } from './store.js';
 import { makeLabels } from './labels.js';
-import { pickClimbTarget } from './climb.js';
+import { pickClimbTarget, STARTUP_BACKOFF_MS } from './climb.js';
 
 /*
  * The Teams UI words (tab names, section names, button texts) come from
@@ -565,6 +570,211 @@ async function expandLists(page, step, L = LEGACY) {
   return expanded;
 }
 
+/** Steps of 60% of the viewport, at most this many (a list of ~700 rows at 4 rows a screen). */
+const MAX_SCROLL_STEPS = 200;
+/** A virtualizer draws the new rows a frame or two after the scroll. */
+const SCROLL_SETTLE_MS = 120;
+
+/**
+ * Reads the Organization panel INCLUDING every direct report.
+ *
+ * Teams virtualizes the direct reports list: rows outside the viewport are not in the DOM, so a
+ * plain readOrgPanel sees only the first few. When the list scrolls, this walks it from the top
+ * down in steps, merging what each step shows (by the stable label of the "View profile" entry;
+ * the same label twice in one view are two people), and stops at the end of the list or when the
+ * number Teams declares ("Direct reports (13)") has been reached. The list is left at the top.
+ * A list that does not scroll costs one extra evaluate.
+ */
+async function readOrgPanelAll(page, L, step = () => {}) {
+  const probe = await page.evaluate(scrollReportsPanel, { labels: L.panel, action: 'top' }).catch(() => undefined);
+  if (probe?.scrollable) await page.waitForTimeout(SCROLL_SETTLE_MS);
+  const first = await page.evaluate(readOrgPanel, L.panel).catch(() => undefined);
+  if (!first?.focus || !probe?.scrollable) return first;
+
+  const byLabel = new Map(); // label -> people shown with it, in order
+  const order = [];
+  const merge = (reading) => {
+    const seenNow = new Map();
+    for (const person of reading.directReports ?? []) {
+      const key = person.openLabel ?? person.name;
+      const n = seenNow.get(key) ?? 0;
+      seenNow.set(key, n + 1);
+      if (!byLabel.has(key)) {
+        byLabel.set(key, []);
+        order.push(key);
+      }
+      byLabel.get(key)[n] = person;
+    }
+  };
+  const total = () => order.reduce((n, k) => n + byLabel.get(k).length, 0);
+
+  merge(first);
+  const declared = probe.declared;
+  let last = probe;
+  for (let i = 0; i < MAX_SCROLL_STEPS && !last.atEnd && !(declared && total() >= declared); i++) {
+    last = (await page.evaluate(scrollReportsPanel, { labels: L.panel, action: 'step' }).catch(() => undefined)) ?? { atEnd: true };
+    await page.waitForTimeout(SCROLL_SETTLE_MS);
+    const reading = await page.evaluate(readOrgPanel, L.panel).catch(() => undefined);
+    if (reading?.focus) merge(reading);
+  }
+  await page.evaluate(scrollReportsPanel, { labels: L.panel, action: 'top' }).catch(() => {});
+
+  const people = order.flatMap((k) => byLabel.get(k).filter(Boolean));
+  step(`   direct reports list scrolls: ${people.length} found${declared ? ` of ${declared} declared` : ''}`);
+  return { ...first, directReports: people };
+}
+
+/**
+ * Scrolls the direct reports list from the top until an element matching `selector` is on screen.
+ * Resolves true when it is. A list that does not scroll is checked once.
+ */
+async function scrollToSelector(page, L, selector) {
+  const shown = () => page.locator(selector).filter({ visible: true }).count().catch(() => 0);
+  const probe = await page.evaluate(scrollReportsPanel, { labels: L.panel, action: 'top' }).catch(() => undefined);
+  if (probe?.scrollable) await page.waitForTimeout(SCROLL_SETTLE_MS);
+  if ((await shown()) > 0) return true;
+  if (!probe?.scrollable) return false;
+  for (let i = 0; i < MAX_SCROLL_STEPS; i++) {
+    const at = (await page.evaluate(scrollReportsPanel, { labels: L.panel, action: 'step' }).catch(() => undefined)) ?? { atEnd: true };
+    await page.waitForTimeout(SCROLL_SETTLE_MS);
+    if ((await shown()) > 0) return true;
+    if (at.atEnd) return false;
+  }
+  return false;
+}
+
+/** A value for a double-quoted CSS attribute selector. */
+const attrValue = (value) => String(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+
+/** The tags tagReport puts on the row of the person about to be opened (see scrape.js). */
+const OPEN_ROW = '[data-toc-open="1"]';
+const OPEN_AVATAR = '[data-toc-open-avatar="1"]';
+const avatarOf = (report) => `[role="img"][aria-label="${attrValue(report.rowLabel)}"]`;
+
+/**
+ * Finds the row of a direct report IN THE PAGE and tags it (tagReport: avatar label + which
+ * occurrence, then the nearest row-like ancestor, scrolled into view). The click that follows goes
+ * to a plain attribute selector, so no selector has to guess the markup of the row.
+ *
+ * The tag is checked once the scroll has settled (a list that recycles rows redraws the element
+ * and drops the attribute). When the avatar is not in the page: a collapsed list is re-opened and
+ * a virtualized one is walked, up to three tries, like findButton.
+ */
+async function tagRow(page, report, step, L = LEGACY) {
+  const tag = async (index) => {
+    const arg = { avatarLabel: report.rowLabel, index, labels: L.panel };
+    const r = await page.evaluate(tagReport, arg).catch(() => undefined);
+    if (!r?.found) return false;
+    // A list that scrolls may redraw its rows a frame after the scroll (virtualized): wait for that,
+    // then tag the element that is there NOW, without scrolling again. A list that does not scroll
+    // is tagged at once.
+    if (r.scrollable) await page.waitForTimeout(SCROLL_SETTLE_MS);
+    for (let k = 0; k < 3; k++) {
+      const again = k === 0 && !r.scrollable ? r : await page.evaluate(tagReport, { ...arg, scroll: false }).catch(() => undefined);
+      if (!again?.found) return false;
+      await page.waitForTimeout(60);
+      const alive = await page.evaluate(tagReport, { action: 'alive' }).catch(() => undefined);
+      if (alive?.alive) return true;
+    }
+    return false;
+  };
+  const index = report.rowIndex ?? 0;
+  if (await tag(index)) return true;
+
+  if (await expandLists(page, () => {}, L)) {
+    step('   the list had collapsed; I reopened it and searched again');
+    if (await tag(index)) return true;
+  }
+  for (let tryNo = 1; tryNo <= 3; tryNo++) {
+    if (!(await scrollToSelector(page, L, avatarOf(report)))) break;
+    step(`   scrolled the list to ${report.name} (try ${tryNo} of 3)`);
+    if (await tag(tryNo === 1 ? index : 0)) return true;
+    await page.waitForTimeout(SCROLL_SETTLE_MS * 2);
+  }
+  return false;
+}
+
+const clearTags = (page) => page.evaluate(tagReport, { action: 'clear' }).catch(() => {});
+
+/** How long a fallback way of opening a person gets to switch the card. */
+const FALLBACK_WAIT_MS = 4000;
+
+/**
+ * Opens a person from the list of the Organization tab and waits for the card to switch.
+ *
+ * A direct report is opened by clicking their ROW. The inner "View profile" button is NEVER
+ * clicked: on the real tenant it leaves the Organization tab for the CHAT (tabs Chat / Shared /
+ * Notes / Storyline), and a card that did not switch cost every report but one in a live run.
+ * Order, each verified by the card switching: row click (once more after escalating to trusted
+ * clicks), avatar click, focus + Enter, double click on the row.
+ *
+ * `row: false` (managers, or a reading without row data) keeps the old button click.
+ *
+ * @returns {Promise<{ found: boolean, switched: boolean, via?: string }>}
+ */
+async function openReport(page, report, { step, L, before, limitMs, row = true, escalate = async () => false, memory = {} }) {
+  if (!row || !report.rowLabel) {
+    const button = await findButton(page, report, step, L);
+    if (!button) return { found: false, switched: false };
+    await button.click({ timeout: 8000 }).catch(() => {});
+    let switched = await waitForFocusChange(page, before, limitMs, L);
+    if (!switched && (await escalate())) {
+      await button.click({ timeout: 8000 }).catch(() => {});
+      switched = await waitForFocusChange(page, before, limitMs, L);
+    }
+    return { found: true, switched, via: 'button' };
+  }
+
+  // Every way acts on the TAGGED row or avatar (see tagRow), never on the "View profile" button.
+  const ways = [
+    ['row click', () => page.locator(OPEN_ROW).first().click({ timeout: 8000 })],
+    ['avatar click', () => page.locator(OPEN_AVATAR).first().click({ timeout: 5000 })],
+    [
+      'focus + Enter',
+      async () => {
+        await page.locator(OPEN_ROW).first().focus({ timeout: 5000 });
+        await page.keyboard.press('Enter');
+      },
+    ],
+    ['double click', () => page.locator(OPEN_ROW).first().dblclick({ timeout: 5000 })],
+  ];
+
+  // The way that worked last time goes first: a tenant where only the avatar opens a person would
+  // otherwise pay a failed row click (the whole wait) for every single person.
+  const winner = ways.findIndex(([name]) => name === memory.via);
+  if (winner > 0) ways.unshift(...ways.splice(winner, 1));
+  const fallbackWait = Math.min(FALLBACK_WAIT_MS, limitMs);
+
+  let found = false;
+  try {
+    for (let i = 0; i < ways.length; i++) {
+      // Tagged again before each way: the previous attempt may have redrawn the list.
+      if (!(await tagRow(page, report, step, L))) return { found, switched: false };
+      found = true;
+      const [name, run] = ways[i];
+      await run().catch(() => {});
+      if (await waitForFocusChange(page, before, i === 0 ? limitMs : fallbackWait, L)) {
+        memory.via = name;
+        return { found, switched: true, via: name };
+      }
+      step(`   ${name} did not switch the card to ${report.name}${i < ways.length - 1 ? '; trying the next way' : ''}`);
+
+      // Synthetic clicks may be what failed: the verified step escalates once and repeats the way.
+      if (i === 0 && (await escalate()) && (await tagRow(page, report, step, L))) {
+        await run().catch(() => {});
+        if (await waitForFocusChange(page, before, limitMs, L)) {
+          memory.via = name;
+          return { found, switched: true, via: `${name} (trusted)` };
+        }
+      }
+    }
+    return { found, switched: false };
+  } finally {
+    // Never leave a tag behind: the next read of the page must not see it.
+    await clearTags(page);
+  }
+}
+
 /**
  * Finds the button that opens the profile of someone in the list.
  *
@@ -581,9 +791,9 @@ async function expandLists(page, step, L = LEGACY) {
  *      recovers it.
  */
 async function findButton(page, person, step, L = LEGACY) {
-  const index = person.openIndex ?? 0;
-
   const candidates = () => {
+    // Read on every call: a retry after a scroll resets the index (see below).
+    const index = person.openIndex ?? 0;
     const list = [];
     // Visible ones only, on every path: the index is counted among visible
     // elements (readOrgPanel), and a hidden copy of the list left by a previous
@@ -614,9 +824,26 @@ async function findButton(page, person, step, L = LEGACY) {
   if (found) return found;
 
   const expanded = await expandLists(page, () => {}, L);
-  if (!expanded) return undefined;
-  step('   the list had collapsed; I reopened it and searched again');
-  return attempt();
+  if (expanded) {
+    step('   the list had collapsed; I reopened it and searched again');
+    const again = await attempt();
+    if (again) return again;
+  }
+
+  // A virtualized list draws only the rows near the viewport: the button is not in the page until
+  // its row is scrolled into view, and the element is NEW after that, so it is looked up again.
+  // Up to three tries (the index among same-named rows is only trusted on the first).
+  if (person.openLabel) {
+    for (let tryNo = 1; tryNo <= 3; tryNo++) {
+      if (!(await scrollToSelector(page, L, ariaSelector(person.openLabel)))) break;
+      step(`   scrolled the list to ${person.name} (try ${tryNo} of 3)`);
+      const revealed = await attempt();
+      if (revealed) return revealed;
+      person = { ...person, openIndex: 0 };
+      await page.waitForTimeout(SCROLL_SETTLE_MS * 2);
+    }
+  }
+  return undefined;
 }
 
 /**
@@ -624,7 +851,7 @@ async function findButton(page, person, step, L = LEGACY) {
  * e-mail, phone and the rest. Returns to the Organização tab when done.
  */
 async function collectDetails(page, step, returnToOrgTab = true, expectedName = undefined, L = LEGACY) {
-  const gathered = { emails: new Set(), phones: new Set(), lines: [], fields: {} };
+  const gathered = { emails: new Set(), labeled: new Set(), labeledAnywhere: new Set(), phones: new Set(), lines: [], fields: {} };
   // Who the card claimed to be, so the caller can check it is really the person
   // asked for. Without it, a card that did not change went unnoticed.
   let nameOnCard;
@@ -633,10 +860,19 @@ async function collectDetails(page, step, returnToOrgTab = true, expectedName = 
   const tabs = page.locator('[role="tab"]').filter({ visible: true });
   const total = await tabs.count().catch(() => 0);
 
-  for (let i = 0; i < total; i++) {
+  // The contact fields live on the content tabs, NEVER on the Organization tab (that one is for the
+  // reports list: it showed 0 e-mails and 0 phones on every real card). Profile first, then Overview,
+  // then whatever else is there. The tab bar is read once, the clicks go by index like before.
+  const texts = [];
+  for (let i = 0; i < total; i++) texts.push((await tabs.nth(i).textContent().catch(() => '')) ?? '');
+  const rank = (t) => (/profile|perfil|profil/i.test(t) ? 0 : /overview|vis[aã]o geral|vue d|resumen|general/i.test(t) ? 1 : 2);
+  const order = texts
+    .map((text, i) => ({ text, i }))
+    .filter(({ text }) => !(L.rx.orgTab.test(text) || L.rx.chatTabs.test(text) || !contentTab(text)))
+    .sort((a, b) => rank(a.text) - rank(b.text) || a.i - b.i);
+
+  for (const { text, i } of order) {
     const tab = tabs.nth(i);
-    const text = (await tab.textContent().catch(() => '')) ?? '';
-    if (L.rx.orgTab.test(text) || L.rx.chatTabs.test(text) || !contentTab(text)) continue;
 
     await tab.click({ timeout: 5000 }).catch(() => {});
 
@@ -662,9 +898,12 @@ async function collectDetails(page, step, returnToOrgTab = true, expectedName = 
     if (!details) continue;
 
     for (const email of details.emails) gathered.emails.add(email);
+    for (const email of details.labeledEmails ?? []) gathered.labeled.add(email);
+    for (const email of details.labeledEmailsAnywhere ?? []) gathered.labeledAnywhere.add(email);
     for (const tel of details.phones) gathered.phones.add(tel);
     gathered.lines.push(...details.lines);
-    Object.assign(gathered.fields, details.fields ?? {});
+    // The first tab to state a field wins (Profile is read first).
+    for (const [label, value] of Object.entries(details.fields ?? {})) if (!(label in gathered.fields)) gathered.fields[label] = value;
     if (!nameOnCard && details.name) nameOnCard = details.name;
     if (details.scope === 'document') scope = 'document';
     const fieldCount = Object.keys(details.fields ?? {}).length;
@@ -676,6 +915,8 @@ async function collectDetails(page, step, returnToOrgTab = true, expectedName = 
     name: nameOnCard,
     scope: scope ?? 'card',
     emails: [...gathered.emails],
+    labeledEmails: [...gathered.labeled],
+    labeledEmailsAnywhere: [...gathered.labeledAnywhere],
     phones: [...gathered.phones],
     lines: gathered.lines,
     fields: gathered.fields,
@@ -693,12 +934,18 @@ async function collectDetails(page, step, returnToOrgTab = true, expectedName = 
  *
  * `collect` and `escalate` are injected so the policy runs without a page.
  */
-export async function collectVerified({ collect, expectedName, escalate, step }) {
+export async function collectVerified({ collect, expectedName, escalate, step, recover }) {
   const wrongCard = (d) => Boolean(d?.name) && !isSamePerson(expectedName, d.name);
   let details = await collect();
   if (wrongCard(details)) {
     step(`   the open card was ${details.name}'s, not ${expectedName}'s`);
     if (await escalate()) details = await collect();
+  }
+  // Still the wrong card: Teams is showing somebody else (a Back that landed elsewhere, a stray open).
+  // Go back to the person we mean (the caller knows how) and read once more, instead of losing the data.
+  if (wrongCard(details) && recover) {
+    step(`   going back to ${expectedName}'s card to read it again`);
+    if (await recover()) details = await collect();
   }
   if (wrongCard(details)) {
     step(`   the open card was ${details.name}'s, not ${expectedName}'s; ignored that data`);
@@ -866,11 +1113,63 @@ async function collectPhotos(page, graph, reading, step, focusKey) {
   return n;
 }
 
+/**
+ * Reads the Organization panel until a person is in focus, re-opening the Organization tab
+ * before every read (a switch or a redraw can leave the card on Overview). Time-based.
+ */
+async function readFocusWithin(page, L, waitMs, shouldStop = () => false) {
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    await ensureOrgTab(page, L);
+    const reading = await page.evaluate(readOrgPanel, L.panel).catch(() => undefined);
+    if (reading?.focus) return reading;
+    if (shouldStop() || Date.now() >= deadline) return undefined;
+    await page.waitForTimeout(300);
+  }
+}
+
+/**
+ * Startup of the climb: the deep link, the card and the person in focus, retried as a unit up
+ * to three times (waiting 2 s, 4 s, 6 s) before giving up. Every retry is a step.
+ * @returns {Promise<{ reading?: object, cardOpened: boolean, stopped?: boolean }>}
+ */
+async function openStartingCard(page, config, { email, step, memory, shouldStop, label, backoffMs = STARTUP_BACKOFF_MS, focusWaitMs = 8000 }) {
+  const L = labelsOf(config);
+  let cardOpened = false;
+  for (let attempt = 0; attempt <= backoffMs.length; attempt++) {
+    if (attempt > 0) {
+      step(`   ${label}: retry ${attempt} of ${backoffMs.length} in ${backoffMs[attempt - 1] / 1000}s (the card did not come up)`);
+      await page.waitForTimeout(backoffMs[attempt - 1]);
+    }
+    if (shouldStop()) return { cardOpened, stopped: true };
+    step(`${label}: opening the chat with ${email}`);
+    if (!(await openByEmail(page, config, email, step, memory))) continue;
+    cardOpened = true;
+    const reading = await readFocusWithin(page, L, focusWaitMs, shouldStop);
+    if (reading) return { reading, cardOpened };
+  }
+  return { cardOpened };
+}
+
 /** Is the Organization tab showing `name` in focus? (Module-level twin of crawlOrgDom's focusIs.) */
-async function focusNameIs(page, L, name) {
+async function focusNameIs(page, L, name, { tolerant = false } = {}) {
   if (!(await ensureOrgTab(page, L))) return false;
   const now = await page.evaluate(readOrgPanel, L.panel).catch(() => undefined);
-  return Boolean(now?.focus?.name) && isSamePerson(now.focus.name, name);
+  if (!now?.focus?.name) return false;
+  return (tolerant ? isSameFocus : isSamePerson)(now.focus.name, name);
+}
+
+/**
+ * Polls until the card shows `name` (tolerant match), re-opening the Organization tab before
+ * each read. A card that has just switched can still be settling, or flash the previous person.
+ */
+async function settleOnName(page, L, name, waitMs, shouldStop = () => false) {
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    if (await focusNameIs(page, L, name, { tolerant: true })) return true;
+    if (shouldStop() || Date.now() >= deadline) return false;
+    await page.waitForTimeout(300);
+  }
 }
 
 /**
@@ -890,12 +1189,19 @@ async function focusNameIs(page, L, name) {
  * @param {number|'top'} options.levels   1, 2, 3... levels up, or 'top' of the chain
  * @param {object} [options.graph]        every manager seen is recorded here, as in the crawl
  * @param {number} [options.switchTimeoutMs]  how long a click gets to switch the card (12 s)
- * @returns {Promise<{email:string,name:string,chain:string[],note?:string}|{error:string}|{stopped:true}>}
+ * @param {number[]} [options.startupBackoffMs]  waits before each startup retry (2 s, 4 s, 6 s)
+ * @param {number} [options.settleWaitMs]  how long the climbed card gets to settle on the target (10 s)
+ * @param {number} [options.focusWaitMs]  how long to wait for the person in focus per startup attempt (8 s)
+ * @returns {Promise<{email?:string,emailReason?:string,name:string,chain:string[],note?:string}|{error:string}|{stopped:true}>}
+ *   The e-mail is optional: the crawl starts on the open card (startOnCurrentCard), not by deep link.
  */
 export async function climbFrom(
   page,
   config,
-  { seedEmail, levels = 'top', graph, onProgress = () => {}, shouldStop = () => false, switchTimeoutMs = 12_000 } = {},
+  {
+    seedEmail, levels = 'top', graph, onProgress = () => {}, shouldStop = () => false, switchTimeoutMs = 12_000,
+    startupBackoffMs, focusWaitMs, settleWaitMs = 10_000,
+  } = {},
 ) {
   const step = (message) => onProgress({ type: 'step', message });
   const L = labelsOf(config);
@@ -904,74 +1210,161 @@ export async function climbFrom(
   });
   const memory = { winner: undefined, stats: new Map() };
   const record = (reading, focusKey) => {
-    if (graph?.people && reading?.focus) recordReading(graph, reading, focusKey);
+    if (graph?.people && reading?.focus) {
+      recordReading(graph, reading, focusKey);
+      // Saved at once: a climb that fails later must still leave the chain it read.
+      saveGraph(graph);
+    }
   };
 
   if (!seedEmail?.includes('@')) return fail('open the starting person', `"${seedEmail}" is not an e-mail`);
   if (shouldStop()) return { stopped: true };
 
-  step(`climbing: opening the chat with ${seedEmail}`);
-  if (!(await openByEmail(page, config, seedEmail, step, memory))) {
-    return fail("open the starting person's card", 'the chat or the profile card did not open (check that the e-mail exists in the tenant)');
+  // Deep link + card + the person in focus, as ONE unit that is retried (startup is where
+  // a fresh tab is slowest: the chat header or the card can come up late or get redrawn).
+  const startup = await openStartingCard(page, config, {
+    email: seedEmail, step, memory, shouldStop, label: 'climbing', backoffMs: startupBackoffMs, focusWaitMs,
+  });
+  if (startup.stopped) return { stopped: true };
+  if (!startup.reading) {
+    return fail(
+      startup.cardOpened ? 'read the managers' : "open the starting person's card",
+      startup.cardOpened
+        ? 'the Organization tab shows nobody in focus'
+        : 'the chat or the profile card did not open (check that the e-mail exists in the tenant)',
+    );
   }
-  if (shouldStop()) return { stopped: true };
-
-  await expandLists(page, () => {}, L);
-  const seedReading = await page.evaluate(readOrgPanel, L.panel).catch(() => undefined);
-  if (!seedReading?.focus) return fail('read the managers', 'the Organization tab shows nobody in focus');
+  const seedReading = startup.reading;
   record(seedReading, keyOf(seedReading.focus.name));
 
-  const managers = seedReading.managers ?? [];
-  const picked = pickClimbTarget(managers, levels);
-  if (picked.note) step(`   ${picked.note}`);
-  const chain = managers.map((m) => m.name);
+  const chain = (seedReading.managers ?? []).map((m) => m.name);
   step(`   managers above ${seedReading.focus.name}, top-down: ${chain.length ? chain.join(' > ') : 'none'}`);
 
-  if (picked.index < 0) {
+  /**
+   * One hop: click the nearest manager of the card on screen, verify by name that the card
+   * switched (a switch can land on another tab: focusNameIs re-opens the Organization tab),
+   * once more after escalating. Resolves true when the card now shows `target`.
+   */
+  const hopTo = async (target) => {
+    let landed = false;
+    for (let attempt = 0; attempt < 2 && !landed; attempt++) {
+      if (shouldStop()) return false;
+      if (attempt === 1 && !(await escalateClicks(page, step))) break;
+      await ensureOrgTab(page, L);
+      const button = await findButton(page, target, step, L);
+      if (!button) break;
+      const before = await page.evaluate(FOCUS_IN_PAGE, L.focus).catch(() => null);
+      await button.click({ timeout: 8000 }).catch(() => {});
+      await waitForFocusChange(page, before, switchTimeoutMs, L);
+      landed = await focusNameIs(page, L, target.name, { tolerant: true });
+      if (!landed && attempt === 0) step(`   the card did not switch to ${target.name}`);
+    }
+    return landed;
+  };
+
+  /** The panel of the card on screen. An empty managers list is read once more: it may still be drawing. */
+  const readSettled = async () => {
+    await ensureOrgTab(page, L);
+    let reading = await page.evaluate(readOrgPanel, L.panel).catch(() => undefined);
+    if (reading?.focus && !(reading.managers ?? []).length) {
+      await page.waitForTimeout(1000);
+      await ensureOrgTab(page, L);
+      const again = await page.evaluate(readOrgPanel, L.panel).catch(() => undefined);
+      // Only if it is still the same card: a flicker must not swap in another person's panel.
+      if (again?.focus && isSameFocus(again.focus.name, reading.focus.name)) reading = again;
+    }
+    return reading;
+  };
+
+  // Hop by hop: always the nearest manager (the last item of the list), then read THAT card.
+  let reading = seedReading;
+  let target = { name: seedReading.focus.name };
+  let hops = 0;
+  const wanted = levels === 'top' ? Infinity : levels;
+  for (;;) {
+    const picked = pickClimbTarget(reading.managers, levels, hops);
+    if (picked.note) step(`   ${picked.note}`);
+    if (picked.index < 0) break;
+    const next = reading.managers[picked.index];
+    if (!next.openLabel && !next.openSelector) {
+      return fail("open the manager's card", `hop ${hops + 1}: ${next.name} has no clickable entry in the managers list`);
+    }
+    step(`hop ${hops + 1}${wanted === Infinity ? '' : ` of ${wanted}`}: climbing to ${next.name}`);
+    if (!(await hopTo(next))) {
+      if (shouldStop()) return { stopped: true };
+      return fail(
+        "open the manager's card",
+        `hop ${hops + 1}: the card never switched to ${next.name}, even after trying trusted clicks`,
+      );
+    }
+    hops += 1;
+    target = next;
+    reading = (await readSettled()) ?? reading;
+    if (reading.focus) record(reading, keyOf(reading.focus.name));
+  }
+
+  if (hops === 0) {
     // Already the top (or nothing to climb): the crawl simply starts at the seed.
-    return { email: seedEmail, name: seedReading.focus.name, chain, note: picked.note };
+    return { email: seedEmail, name: seedReading.focus.name, chain, hops };
   }
 
-  const target = managers[picked.index];
-  if (!target.openLabel && !target.openSelector) {
-    return fail('open the manager\'s card', `${target.name} has no clickable entry in the managers list`);
-  }
-  step(`climbing to ${target.name}`);
+  // From here the person is the one the CARD calls itself: the managers list may spell the name
+  // differently (one surname fewer, other order), and everything below must match the card.
+  const listName = target.name;
+  const cardName = reading.focus?.name ?? listName;
 
-  // Click, verify that the card really changed to the target, once more after escalating.
-  let landed = false;
-  for (let attempt = 0; attempt < 2 && !landed; attempt++) {
+  /**
+   * The climbed card shows `cardName`: polled (it may still be settling, or flash the previous
+   * person), and if it stays wrong the LAST hop is re-run once (re-read the panel the card shows
+   * now, click the managers entry that matches the person) before giving up. Never a deep link.
+   */
+  const confirmLanded = async () => {
+    if (await settleOnName(page, L, cardName, settleWaitMs, shouldStop)) return true;
+    step(`   the card on screen is not ${cardName}'s; repeating the last hop once`);
+    await ensureOrgTab(page, L);
+    const now = await page.evaluate(readOrgPanel, L.panel).catch(() => undefined);
+    const entry = (now?.managers ?? []).find((m) => isSameFocus(m.name, listName));
+    if (!entry || !(await hopTo(entry))) return false;
+    return settleOnName(page, L, cardName, settleWaitMs, shouldStop);
+  };
+  if (!(await confirmLanded())) {
     if (shouldStop()) return { stopped: true };
-    if (attempt === 1 && !(await escalateClicks(page, step))) break;
-    const button = await findButton(page, target, step, L);
-    if (!button) break;
-    const before = await page.evaluate(FOCUS_IN_PAGE, L.focus).catch(() => null);
-    await button.click({ timeout: 8000 }).catch(() => {});
-    await waitForFocusChange(page, before, switchTimeoutMs, L);
-    landed = await focusNameIs(page, L, target.name);
-    if (!landed && attempt === 0) step(`   the card did not switch to ${target.name}`);
-  }
-  if (!landed) {
-    return fail("open the manager's card", `the card never switched to ${target.name}, even after trying trusted clicks`);
+    return fail("confirm the climbed person's card", `the card never settled on ${cardName}, even after repeating the last hop`);
   }
 
-  const topReading = await page.evaluate(readOrgPanel, L.panel).catch(() => undefined);
-  if (topReading?.focus) record(topReading, keyOf(topReading.focus.name));
-
-  // The e-mail comes from the card itself. A card that still shows somebody else, or
-  // an address that does not look like the person's, is tried once more after escalating.
+  // The e-mail comes from the card itself. It is NOT needed to descend (the crawl starts
+  // on the open card); it only lets a lost "back" be recovered by deep link. A card that
+  // still shows somebody else, or an address that does not look like the person's, is
+  // tried once more after escalating, then left unconfirmed with the reason.
   let email;
+  let emailReason;
   for (let attempt = 0; attempt < 2 && !email; attempt++) {
     if (shouldStop()) return { stopped: true };
     if (attempt === 1) await escalateClicks(page, step);
-    const details = await collectDetails(page, step, false, target.name, L).catch(() => undefined);
-    const matches = details && (!details.name || isSamePerson(target.name, details.name));
-    email = matches ? pickEmail(target.name, details.emails) : undefined;
-    if (!email) step(`   could not confirm ${target.name}'s e-mail${attempt === 0 ? '; trying once more' : ''}`);
+    const details = await collectDetails(page, step, false, cardName, L).catch(() => undefined);
+    if (details && details.name && !isSameFocus(cardName, details.name)) {
+      emailReason = 'the card shows somebody else';
+      continue;
+    }
+    email = details ? chooseEmail(cardName, details, { own: [seedEmail] }).email : undefined;
+    if (!email) {
+      const why = explainEmails(cardName, details ?? {}, { own: [seedEmail] });
+      emailReason = why.reason ?? 'none visible';
+      if (attempt === 1) step(`   ${why.line}`);
+    }
   }
-  if (!email) return fail('read the manager\'s e-mail', `${target.name}'s card shows no e-mail that can be confirmed as theirs`);
+  if (!email) {
+    step(`   could not confirm ${cardName}'s e-mail (${emailReason}); the crawl starts on the open card without it`);
+  }
 
-  return { email, name: target.name, chain, note: picked.note };
+  // Reading the tabs can leave the card on another tab, or drifting: settle again, so the crawl
+  // that follows starts on the right card with the Organization tab up.
+  if (!(await confirmLanded())) {
+    if (shouldStop()) return { stopped: true };
+    return fail("confirm the climbed person's card", `after reading the card, it no longer shows ${cardName}`);
+  }
+
+  return { email, emailReason: email ? undefined : emailReason, name: cardName, chain, hops };
 }
 
 /**
@@ -987,6 +1380,12 @@ export async function crawlOrgDom({
   config,
   graph,
   seedEmail,
+  ownEmails,
+  startOnCurrentCard,
+  reopenRoot,
+  startupBackoffMs = STARTUP_BACKOFF_MS,
+  startSettleMs = 10_000,
+  focusCeilingMs = 12_000,
   maxDepth = 1,
   maxPeople = 50,
   full = false,
@@ -1015,7 +1414,11 @@ export async function crawlOrgDom({
   let seedFocus;
   // How long it usually takes for the card to show another person on this
   // machine. Without it, every failed switch costs the whole ceiling.
-  const focusPace = adaptivePace();
+  const focusPace = adaptivePace({ ceiling: focusCeilingMs, floor: Math.min(3000, focusCeilingMs) });
+  // Which way of opening a person's card worked last (see openReport).
+  const openMemory = { via: undefined };
+  // How often "Back to previous profile" really returned to the parent.
+  const backStats = { ok: 0, failed: 0, said: false };
 
   /**
    * Where the time went.
@@ -1071,47 +1474,83 @@ export async function crawlOrgDom({
     return true;
   };
 
+  // E-mail that can reopen the root by deep link (recovery when "back" is lost).
+  // Known up front, or learned from the root's own card; with none, a lost branch is
+  // reported instead of restarted from somebody else.
+  let rootEmail = seedEmail?.includes('@') ? seedEmail : undefined;
+
   // The traversal enters through the deep link, which only accepts an e-mail. A
   // name resolved to an internal identifier is no use here, so better say so
-  // plainly.
-  if (!seedEmail?.includes('@')) {
+  // plainly. (Not needed when the crawl starts on the card already open.)
+  if (!startOnCurrentCard?.name && !seedEmail?.includes('@')) {
     return {
       error: `"${seedEmail}" is not an e-mail. The crawl starts from a chat deep link, which requires the person's full e-mail.`,
     };
   }
 
   const startT = Date.now();
-  step(`opening the chat with ${seedEmail}`);
-  await page.goto(await deepLink(page, config, seedEmail), {
-    waitUntil: 'domcontentloaded',
-    timeout: 45_000,
-  });
-  // Ready when the chat header exists, not after a fixed 4s.
-  await page
-    .locator('[data-tid="chat-title"], [data-tid="chat-title-avatar"], [data-tid^="participant-"]')
-    .first()
-    .waitFor({ state: 'visible', timeout: 30_000 })
-    .catch(() => {});
-
-  if (!(await chatIsOpen(page))) {
-    return {
-      error: `the chat with ${seedEmail} did not open. Check that the e-mail exists in the tenant: the deep link does not complain about a nonexistent e-mail, it just loads nothing.`,
-    };
-  }
-
-  if (!(await openProfileCard(page, config, step, cardState))) {
-    const candidates = await inspectHeader(page);
-    step('no strategy opened the card. Clickable elements at the top of the screen:');
-    for (const c of candidates.slice(0, 18)) {
-      step(`   <${c.tag}> data-tid=${c.tid ?? '-'} aria-label=${c.label ?? '-'}`);
+  if (startOnCurrentCard?.name) {
+    // Started from a climb: the card already shows the root. No deep link, no chat check,
+    // no card opening; confirm who is on it, make sure the Organization tab is up.
+    step(`starting on the open card of ${startOnCurrentCard.name}`);
+    if (!(await settleOnName(page, L, startOnCurrentCard.name, startSettleMs, shouldStop))) {
+      return {
+        error: `the card on screen is not ${startOnCurrentCard.name}'s, so the crawl did not start (it never falls back to the typed e-mail, that would restart from the wrong person).`,
+      };
     }
-    // If Teams runs in a language the labels do not cover, the org tab is on
-    // screen under another name: this line is what to copy into the editor.
-    step(`   ${await labelDiagnostics(page, L)}`);
-    return {
-      error: 'could not open the profile card. The list above shows what was clickable: the right trigger is among them. If your Teams is not in English or Portuguese, the tab names in the "labels tried" line are what to add under Advanced: Teams language and labels.',
-      candidates,
-    };
+  } else {
+    // Deep link + chat + card, retried as a unit (waiting 2 s, 4 s, 6 s): a fresh tab is
+    // slowest on its first load, and a card opened too early can be redrawn away.
+    let failure;
+    for (let attempt = 0; attempt <= startupBackoffMs.length; attempt++) {
+      if (attempt > 0) {
+        step(`   retry ${attempt} of ${startupBackoffMs.length} in ${startupBackoffMs[attempt - 1] / 1000}s (${failure})`);
+        await page.waitForTimeout(startupBackoffMs[attempt - 1]);
+        if (shouldStop()) break;
+      }
+      step(`opening the chat with ${seedEmail}`);
+      await page.goto(await deepLink(page, config, seedEmail), {
+        waitUntil: 'domcontentloaded',
+        timeout: 45_000,
+      });
+      // Ready when the chat header exists, not after a fixed 4s.
+      await page
+        .locator('[data-tid="chat-title"], [data-tid="chat-title-avatar"], [data-tid^="participant-"]')
+        .first()
+        .waitFor({ state: 'visible', timeout: attempt === 0 ? 30_000 : 15_000 })
+        .catch(() => {});
+
+      if (!(await chatIsOpen(page))) {
+        failure = 'chat did not open';
+        continue;
+      }
+      if (!(await openProfileCard(page, config, step, cardState))) {
+        failure = 'card did not open';
+        continue;
+      }
+      failure = undefined;
+      break;
+    }
+
+    if (failure === 'chat did not open') {
+      return {
+        error: `the chat with ${seedEmail} did not open. Check that the e-mail exists in the tenant: the deep link does not complain about a nonexistent e-mail, it just loads nothing.`,
+      };
+    }
+    if (failure) {
+      const candidates = await inspectHeader(page);
+      step('no strategy opened the card. Clickable elements at the top of the screen:');
+      for (const c of candidates.slice(0, 18)) {
+        step(`   <${c.tag}> data-tid=${c.tid ?? '-'} aria-label=${c.label ?? '-'}`);
+      }
+      // If Teams runs in a language the labels do not cover, the org tab is on
+      // screen under another name: this line is what to copy into the editor.
+      step(`   ${await labelDiagnostics(page, L)}`);
+      return {
+        error: 'could not open the profile card. The list above shows what was clickable: the right trigger is among them. If your Teams is not in English or Portuguese, the tab names in the "labels tried" line are what to add under Advanced: Teams language and labels.',
+        candidates,
+      };
+    }
   }
 
   timing.start = Date.now() - startT;
@@ -1132,11 +1571,15 @@ export async function crawlOrgDom({
    * itself is reached again, so only the hop that failed is paid for.
    */
   async function returnTo(path) {
-    for (const anchor of recoveryAnchors(path)) {
+    // The root can only be reopened by deep link if its e-mail is known.
+    // (or, when a climb started the crawl and the root has no e-mail, by repeating the climb)
+    for (const anchor of recoveryAnchors(path).filter((a) => a !== 0 || rootEmail || reopenRoot)) {
       if (shouldStop()) return false;
       const opened =
         anchor === 0
-          ? await reopenSeed(page, config, seedEmail, step, cardState, seedFocus)
+          ? rootEmail
+            ? await reopenSeed(page, config, rootEmail, step, cardState, seedFocus)
+            : await Promise.resolve(reopenRoot()).catch(() => false)
           : await openByEmail(page, config, path[anchor].email, step, cardState);
       if (!opened || !(await focusIs(path[anchor].name))) {
         step(`   could not reopen ${path[anchor].name}'s card${anchor ? '; trying further up' : ''}`);
@@ -1145,14 +1588,19 @@ export async function crawlOrgDom({
 
       let reached = true;
       for (const hop of path.slice(anchor + 1)) {
-        const button = hop.report && (await findButton(page, hop.report, step, L));
-        if (!button) {
+        if (!hop.report) {
           reached = false;
           break;
         }
         const focusBefore = await page.evaluate(FOCUS_IN_PAGE, L.focus).catch(() => null);
-        await button.click({ timeout: 8000 }).catch(() => {});
-        await waitForFocusChange(page, focusBefore, focusPace.limit(), L);
+        const hopped = await openReport(page, hop.report, {
+          step, L, before: focusBefore, limitMs: focusPace.limit(), row: hop.descends !== false, memory: openMemory,
+          escalate: () => escalateClicks(page, step),
+        });
+        if (!hopped.found) {
+          reached = false;
+          break;
+        }
         if (!(await focusIs(hop.name))) {
           reached = false;
           break;
@@ -1183,17 +1631,39 @@ export async function crawlOrgDom({
    * of his panel that opened this person: what `returnTo` replays when Teams
    * loses its own "back".
    */
+  /**
+   * The LOCATION INVARIANT: before any action that depends on the card on screen (reading details,
+   * finding the reports' rows, opening the next report), the card must be the one of the last person
+   * of `path`, on a profile (the Organization tab exists: the chat view has none). When it is not, go
+   * back to that person (deep link by e-mail, else the path from the nearest ancestor with one, else a
+   * repeated climb) before doing anything. Cheap when already there.
+   */
+  async function ensureOn(path, why) {
+    const node = path.at(-1);
+    if (await focusIs(node.name)) return true;
+    step(`   not on ${node.name}'s card (${why}); going back to it`);
+    return timed('recovery', () => returnTo(path));
+  }
+
   async function visit(depth, descend = true, origin = undefined, trail = [], openedBy = undefined) {
     if (shouldStop() || isFull()) return;
 
     // Before reading: open what the interface collapsed, otherwise the reading lies.
     await timed('lists', () => expandLists(page, step, L));
 
-    const reading = await page.evaluate(readOrgPanel, L.panel).catch(() => undefined);
+    const reading = await readOrgPanelAll(page, L, step);
     if (!reading?.focus) {
       step('panel without a person in focus, going back');
       step(`   ${await labelDiagnostics(page, L, { sections: true, seenSections: reading?.sectionsSeen, name: reading?.focus?.name })}`);
       return;
+    }
+
+    // The click that brought us here must have landed on the person we clicked. A card of somebody
+    // with no word in common is a desync (a stray open, a Back that went elsewhere): hand it back to the
+    // parent, which goes back to its own card and tries once more.
+    if (depth > 0 && openedBy && !sharesName(reading.focus.name, openedBy.name)) {
+      step(`   the card on screen is ${reading.focus.name}'s, not ${openedBy.name}'s (the click landed elsewhere)`);
+      return 'desync';
     }
 
     if (depth === 0 && !seedFocus) {
@@ -1218,6 +1688,13 @@ export async function crawlOrgDom({
     const known = graph.people[likelyKey];
     const alreadyRead = wasReadBefore(graph, visited, likelyKey);
 
+    // Where this person sits, for getting back to them when Teams shows somebody else. Their e-mail
+    // is used the moment it is known (a deep link is cheaper than replaying a path).
+    const pathToHere = [
+      ...trail,
+      { name: reading.focus.name, email: depth === 0 ? rootEmail : known?.email, report: openedBy },
+    ];
+
     let details;
     if (alreadyRead) {
       step(`   ${reading.focus.name} was already read in a previous crawl; I did not reopen the tabs`);
@@ -1227,11 +1704,18 @@ export async function crawlOrgDom({
       // would end up in the profile of someone who was never opened. In the CSV
       // this showed up as the e-mail of whoever ran the crawl filling the
       // "manager" column for half the organization.
+      // LOCATION INVARIANT: details are read only from this person's own card.
+      if (!(await ensureOn(pathToHere, 'before reading the details'))) {
+        step(`   could not get back to ${reading.focus.name}'s card; ending this branch`);
+        lostBranches++;
+        return;
+      }
       details = await timed('details', () =>
         collectVerified({
           collect: () => collectDetails(page, step, needsOrgTab, reading.focus.name, L).catch(() => undefined),
           expectedName: reading.focus.name,
           escalate: () => escalateClicks(page, step),
+          recover: () => timed('recovery', () => returnTo(pathToHere)),
           step,
         }),
       );
@@ -1243,7 +1727,8 @@ export async function crawlOrgDom({
 
     const fromCard = details ? mapFields(details.fields, L.src) : undefined;
     const fromLines = details ? classifyLines(details.lines, reading.focus.name, L.src) : undefined;
-    const email = details ? pickEmail(reading.focus.name, details.emails) : undefined;
+    const own = ownEmails ?? [seedEmail];
+    const email = details ? chooseEmail(reading.focus.name, details, { own }).email : undefined;
 
     // An empty field with a reason on screen is worth more than a field filled
     // with someone else's address. We only say so when there was an e-mail and
@@ -1251,6 +1736,10 @@ export async function crawlOrgDom({
     if (details && !email && details.emails.length) {
       step(`   the e-mail on screen does not look like ${reading.focus.name}'s; left it blank`);
     }
+    if (details && (!email || details.emails.length > 1)) {
+      step(`   ${explainEmails(reading.focus.name, details, { own }).line}`);
+    }
+    if (depth === 0 && !rootEmail && email) rootEmail = email;
 
     const identity = resolveIdentity(graph, { name: reading.focus.name, email });
     const key = identity.key;
@@ -1314,7 +1803,10 @@ export async function crawlOrgDom({
         jobTitle: fromCard.jobTitle ?? reading.focus.jobTitle ?? fromLines.jobTitle,
         department: fromCard.department ?? fromLines.department,
         officeLocation: fromCard.officeLocation ?? fromLines.officeLocation,
-        outrosEmails: details.emails.length > 1 ? details.emails : undefined,
+        // Unlabelled addresses seen around the card are NOT stored: some tenants show the
+        // signed-in user's address on every card, and the extension cannot always know who
+        // that is (live e2e caught it on the climbed person's record). An address under a
+        // label of this card is kept: the e-mail itself, or a labelled one in `campos`.
         // Everything the card shows that has no field of its own goes here.
         campos: Object.keys(fromCard.extras).length ? fromCard.extras : undefined,
       });
@@ -1339,6 +1831,7 @@ export async function crawlOrgDom({
     // visited only to fill in their data, without opening new branches, or the
     // crawl would grow out of control.
     const toVisit = [];
+    const retriedOnce = new Set();
     if (descend && depth < maxDepth) {
       for (const p of reading.directReports) toVisit.push({ person: p, descends: true });
     }
@@ -1355,7 +1848,7 @@ export async function crawlOrgDom({
     // lets the deep link reopen it directly; an earlier crawl's counts too.
     const here = {
       name: reading.focus.name,
-      email: depth === 0 ? seedEmail : (email ?? graph.people[key]?.email),
+      email: depth === 0 ? (rootEmail ?? email) : (email ?? graph.people[key]?.email),
       report: openedBy,
     };
     const path = [...trail, here];
@@ -1385,11 +1878,30 @@ export async function crawlOrgDom({
         step(`   ${report.name} appeared before; checking whether it is the same person`);
       }
 
+      // The reports' rows are only on this person's card: be on it before looking for one.
+      if (!(await ensureOn(path, `before opening ${report.name}`))) {
+        step(`   could not get back to ${here.name}; ending this branch`);
+        lostBranches++;
+        return;
+      }
+
       step(`${descends ? 'level ' + (depth + 1) : 'details'}: opening the profile of ${report.name}`);
 
-      const button = await findButton(page, report, step, L);
-      if (!button) {
-        step(`   ${report.name}'s button vanished from the screen, skipping`);
+      const focusBefore = await page.evaluate(FOCUS_IN_PAGE, L.focus).catch(() => null);
+      let opened = { found: false, switched: false };
+      await timed('navigation', async () => {
+        const t0 = Date.now();
+        opened = await openReport(page, report, {
+          step, L, before: focusBefore, limitMs: focusPace.limit(), row: descends, memory: openMemory,
+          escalate: () => escalateClicks(page, step),
+        });
+        if (!opened.found) return;
+        recordSwitch(Date.now() - t0, opened.switched);
+        if (opened.switched) focusPace.record(Date.now() - t0);
+      });
+
+      if (!opened.found) {
+        step(`   ${report.name}'s row vanished from the screen, skipping`);
         // What the page held at that moment: a copy that exists but is hidden,
         // no copy at all, or another profile on screen (the "back" did not
         // land). Each one has a different fix, and guessing cost two rounds.
@@ -1403,7 +1915,7 @@ export async function crawlOrgDom({
               return r.width > 2 && r.height > 2;
             });
             return { all: all.length, shown: shown.length };
-          }, report.openLabel ?? '')
+          }, report.rowLabel ?? report.openLabel ?? '')
           .catch(() => null);
         const onScreen = await page.evaluate(FOCUS_IN_PAGE, L.focus).catch(() => null);
         step(
@@ -1414,20 +1926,6 @@ export async function crawlOrgDom({
         continue;
       }
 
-      const focusBefore = await page.evaluate(FOCUS_IN_PAGE, L.focus).catch(() => null);
-      await timed('navigation', async () => {
-        await button.click({ timeout: 8000 }).catch(() => {});
-        const t0 = Date.now();
-        let switched = await waitForFocusChange(page, focusBefore, focusPace.limit(), L);
-        // Extension only: the verified step failed, so retry it once with trusted clicks.
-        if (!switched && (await escalateClicks(page, step))) {
-          await button.click({ timeout: 8000 }).catch(() => {});
-          switched = await waitForFocusChange(page, focusBefore, focusPace.limit(), L);
-        }
-        recordSwitch(Date.now() - t0, switched);
-        if (switched) focusPace.record(Date.now() - t0);
-      });
-
       // Switching profile usually resets the tab to "Visao geral".
       if (await ensureOrgTab(page, L)) {
         // The origin only follows the direct reports: it is the one edge this
@@ -1436,10 +1934,24 @@ export async function crawlOrgDom({
         const childOrigin = descends
           ? { managerKey: key, exclusive: !repeatedInList, previousManagerKey: previousManager.get(childKey) }
           : undefined;
-        await visit(depth + 1, descends, childOrigin, path, report);
+        const outcome = await visit(depth + 1, descends, childOrigin, path, report);
+        // The click landed on somebody else: one more try, after going back to this person's card.
+        if (outcome === 'desync' && !retriedOnce.has(childKey)) {
+          retriedOnce.add(childKey);
+          toVisit.push({ person: report, descends });
+        } else if (outcome === 'desync') {
+          skipped++;
+        }
       } else {
-        step(`   the Organização tab did not open for ${report.name}`);
+        step(`   the Organização tab did not open for ${report.name} (a chat view, or a card without that tab)`);
         step(`   ${await labelDiagnostics(page, L, { name: report.name })}`);
+        // Not on a profile: back to this person's card (below), and one more try at the report.
+        if (!retriedOnce.has(childKey)) {
+          retriedOnce.add(childKey);
+          toVisit.push({ person: report, descends });
+        } else {
+          skipped++;
+        }
       }
 
       // The click may never have left this node: the switch timed out and the
@@ -1447,20 +1959,34 @@ export async function crawlOrgDom({
       if (await focusIs(here.name)) continue;
 
       const goBack = page.getByLabel(L.rx.backButton).filter({ visible: true }).first();
-      if (await goBack.isVisible().catch(() => false)) {
+      // "Back" is on screen but on the real tenant it returned to the parent only 2 times in 8. Once it
+      // has failed three times and at least twice as often as it worked, stop paying its wait for each
+      // sibling and reopen the parent directly (by its e-mail, or by the path), which is what follows anyway.
+      const backGivenUp = backStats.failed >= 3 && backStats.failed >= 2 * backStats.ok;
+      if (backGivenUp && !backStats.said) {
+        backStats.said = true;
+        step(`   "back" has not worked ${backStats.failed} of ${backStats.failed + backStats.ok} times; reopening the parent directly from now on`);
+      }
+      if (!backGivenUp && (await goBack.isVisible().catch(() => false))) {
         await timed('navigation', async () => {
           const focusBeforeBack = await page.evaluate(FOCUS_IN_PAGE, L.focus).catch(() => null);
           await goBack.click({ timeout: 5000 }).catch(() => {});
           const backT = Date.now();
-          const wentBack = await waitForFocusChange(page, focusBeforeBack, focusPace.limit(), L);
+          const wentBack = await waitForFocusChange(page, focusBeforeBack, Math.min(focusPace.limit(), 6000), L);
           recordSwitch(Date.now() - backT, wentBack);
           if (!wentBack) step('   "back" did not change the profile on screen');
           if (wentBack) focusPace.record(Date.now() - backT);
         });
         // The next button is looked for on THIS panel, so "back" landing on
         // another profile (or several levels up) has to be caught here.
-        if (await focusIs(here.name)) continue;
+        if (await focusIs(here.name)) {
+          backStats.ok += 1;
+          continue;
+        }
+        backStats.failed += 1;
         step(`   "back" did not land on ${here.name}; finding the way back`);
+      } else if (backGivenUp) {
+        step(`   reopening ${here.name} without "back"`);
       } else {
         step(`   no "Voltar ao perfil anterior"; finding the way back to ${here.name}`);
       }

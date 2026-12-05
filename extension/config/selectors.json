@@ -177,7 +177,7 @@
     "chatTabs": [
       "chat",
       "arquivo",
-      "file",
+      "\\bfiles?\\b",
       "compartilhad",
       "shared",
       "recap",

@@ -16,7 +16,7 @@ import './ported/extract.js';
 import './ported/scope.js';
 import './ported/match.js';
 import './ported/pacing.js';
-import { crawlOrgDom } from '../core/crawlDom.js';
+import { crawlOrgDom, climbFrom } from '../core/crawlDom.js';
 import { formatProgress } from '../core/crawler-core.js';
 import { createStore, bindStore } from '../core/store.js';
 import { makeArea } from './fakes.js';
@@ -124,6 +124,7 @@ async function crawl(page, personDeepLink = '{origin}/_#/l/chat/0/0?users={email
     maxDepth: 1,
     // The card opening is all these tests look at: stop before reading the org panel.
     shouldStop: () => page.cardOpen,
+    startupBackoffMs: [1, 1, 1], // the fake waits are instant anyway
     onProgress: (event) => event.type === 'step' && steps.push(event.message),
   });
   return { summary, steps };
@@ -199,7 +200,8 @@ test('without an escalation path (debugger not granted) the failure is reported 
   const { summary, steps } = await crawl(page);
   assert.match(summary.error, /could not open the profile card/);
   assert.equal(driver.escalations, 0);
-  assert.equal(page.clicks.length, 1);
+  assert.equal(page.clicks.length, 4, 'the first try plus three startup retries, none of them escalating');
+  assert.ok(steps.some((s) => /retry 3 of 3 in/.test(s)));
   assert.ok(!steps.includes('switching to trusted clicks (chrome.debugger)'));
 });
 
@@ -207,7 +209,7 @@ test('a page with no driver object at all (plain Playwright page) behaves exactl
   const page = fakeTeams({ driver: undefined });
   const { summary } = await crawl(page);
   assert.match(summary.error, /could not open the profile card/);
-  assert.equal(page.clicks.length, 1);
+  assert.equal(page.clicks.length, 4, 'the first try plus three startup retries');
 });
 
 test('escalate() that fails (attach refused) does not retry, and does not loop', async () => {
@@ -215,8 +217,8 @@ test('escalate() that fails (attach refused) does not retry, and does not loop',
   const page = fakeTeams({ driver });
   const { summary } = await crawl(page);
   assert.match(summary.error, /could not open the profile card/);
-  assert.equal(driver.escalations, 1);
-  assert.equal(page.clicks.length, 1, 'no second attempt after a failed escalation');
+  assert.equal(driver.escalations, 4, 'one failed escalation per startup attempt (the real driver remembers a refusal)');
+  assert.equal(page.clicks.length, 4, 'no second click inside an attempt after a failed escalation');
 });
 
 test('if trusted clicks fail too, it gives up after exactly one retry', async () => {
@@ -231,7 +233,23 @@ test('if trusted clicks fail too, it gives up after exactly one retry', async ()
   const { summary } = await crawl(page);
   assert.match(summary.error, /could not open the profile card/);
   assert.equal(driver.escalations, 1);
-  assert.deepEqual(page.clicks.map((c) => c.mode), ['dom', 'trusted']);
+  assert.deepEqual(page.clicks.map((c) => c.mode), ['dom', 'trusted', 'trusted', 'trusted', 'trusted'], 'one escalation, then trusted through the startup retries');
+});
+
+test('climb startup: a card that never opens is retried three times (each logged), then fails naming the step', { timeout: 10000 }, async () => {
+  const page = fakeTeams({ driver: undefined });
+  const steps = [];
+  bindStore(createStore({ area: makeArea() }), 'acme');
+  const result = await climbFrom(page, config('{origin}/_#/l/chat/0/0?users={email}'), {
+    seedEmail: 'ana.souza@example.com', levels: 1, graph: { people: {} }, startupBackoffMs: [1, 2, 3],
+    onProgress: (e) => e.type === 'step' && steps.push(e.message),
+  });
+  assert.match(result.error, /^climb failed at step "open the starting person's card"/);
+  assert.equal(page.gotos.length, 4, 'the first try plus three retries of the deep link');
+  assert.deepEqual(
+    steps.filter((s) => /retry \d of 3/.test(s)).map((s) => s.match(/retry \d of 3/)[0]),
+    ['retry 1 of 3', 'retry 2 of 3', 'retry 3 of 3'],
+  );
 });
 
 /* --- helpers that the router depends on --- */

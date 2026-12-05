@@ -149,9 +149,21 @@ export const readOrgPanel = (arg) => {
         )
       : [];
 
+    // How the ROW of this person is found again later (tagReport): by WHO they are, the label of
+    // their avatar, plus which occurrence of that label this is among the visible avatars of the
+    // section (namesakes). Not by the label of the inner "View profile" button: it matches twice
+    // per person, and the button itself opens the CHAT on the real tenant, not the profile card.
+    const rowLabel = marker.getAttribute('aria-label');
+    const sectionOfRow = root.closest('section[aria-label]');
+    const sameAvatars = (sectionOfRow ? Array.from(sectionOfRow.querySelectorAll('[role="img"][aria-label]')) : []).filter(
+      (img) => img.getAttribute('aria-label') === rowLabel && isVisible(img),
+    );
+
     return {
       person: {
         name,
+        rowLabel,
+        rowIndex: Math.max(0, sameAvatars.indexOf(marker)),
         jobTitle: jobTitle && jobTitle !== name ? jobTitle : undefined,
         photo,
         openSelector: open ? norm(open.getAttribute('aria-label')) : undefined,
@@ -210,6 +222,149 @@ export const readOrgPanel = (arg) => {
     .filter((r) => SHOW_MORE.test(r));
 
   return { ...result, truncated: moreButtons };
+};
+
+/**
+ * Moves the scroll of the DIRECT REPORTS list of the open Organization panel.
+ *
+ * Teams virtualizes that list: only the rows near the viewport exist in the DOM, so a row
+ * (and its "View profile" button) is simply not there until it is scrolled into view. This is
+ * the one place that scrolls it, in steps.
+ *
+ * The container is the first scrollable element INSIDE the section, else the section itself or
+ * its nearest scrollable ancestor (a card whose whole panel scrolls). A `scroll` event is
+ * dispatched after each move, because a virtualizer listens to it and a script-set scrollTop
+ * does not always raise one in time.
+ *
+ * Runs INSIDE the page (self-contained).
+ * @param {{ labels?: object, action: 'top'|'step', fraction?: number }} arg
+ * @returns {{ scrollable: boolean, top: number, max: number, atEnd: boolean, declared?: number }}
+ */
+export const scrollReportsPanel = (arg) => {
+  const L = (arg && arg.labels) || {};
+  const list = Array.isArray(L.sectionDirectReports) ? L.sectionDirectReports.filter((x) => typeof x === 'string' && x) : [];
+  const SECTION = new RegExp(
+    list.length ? list.map((x) => '(?:' + x + ')').join('|') : 'relat[oó]rios diretos|direct repor|subordinad',
+    'i',
+  );
+  const isVisible = (el) => {
+    const r = el.getBoundingClientRect();
+    return r.width > 2 && r.height > 2;
+  };
+  const section = Array.from(document.querySelectorAll('section[aria-label]')).find(
+    (s) => isVisible(s) && SECTION.test(s.getAttribute('aria-label') || ''),
+  );
+  if (!section) return { scrollable: false, top: 0, max: 0, atEnd: true };
+
+  // "Direct reports (13)": the number Teams itself declares, to know when every row was seen.
+  const headingText = (section.querySelector('h1,h2,h3,h4,[role="heading"]')?.textContent || '') + ' ' + (section.getAttribute('aria-label') || '');
+  const counted = /(\d{1,4})/.exec(headingText);
+  const declared = counted ? Number(counted[1]) : undefined;
+
+  const scrolls = (el) => {
+    const overflow = getComputedStyle(el).overflowY;
+    return el.scrollHeight > el.clientHeight + 4 && overflow !== 'visible' && overflow !== 'hidden';
+  };
+  let container = Array.from(section.querySelectorAll('*')).find(scrolls);
+  for (let el = section; !container && el && el !== document.documentElement; el = el.parentElement) {
+    if (scrolls(el)) container = el;
+  }
+  if (!container) return { scrollable: false, top: 0, max: 0, atEnd: true, declared };
+
+  const max = container.scrollHeight - container.clientHeight;
+  if (arg.action === 'top') container.scrollTop = 0;
+  else container.scrollTop = Math.min(max, container.scrollTop + Math.max(20, Math.floor(container.clientHeight * (arg.fraction ?? 0.6))));
+  container.dispatchEvent(new (container.ownerDocument.defaultView.Event)('scroll'));
+  const top = container.scrollTop;
+  return { scrollable: true, top, max, atEnd: top >= max - 2, declared };
+};
+
+/**
+ * Finds the ROW of one direct report IN THE PAGE and tags it, so the click can target a plain
+ * attribute selector (`[data-toc-open="1"]`) instead of a selector that guesses the markup.
+ *
+ * The person is the Nth VISIBLE element `[role="img"][aria-label=avatarLabel]` (inside the direct
+ * reports section when there is one). From that avatar the row container is the nearest ancestor
+ * that is a list item (li / role listitem, row, option) or a clickable container (role button or
+ * link, an anchor), never a native <button> (that is the "View profile" control, which opens the
+ * chat). A tenant whose markup has none of those gets the ancestor that is a direct child of
+ * whatever holds all the avatars. The row is scrolled to the middle of the view, tagged
+ * `data-toc-open="1"`, and its avatar `data-toc-open-avatar="1"`. Any previous tag is cleared first.
+ *
+ * `scroll: false` tags without scrolling (the second phase, after a scroll has settled).
+ * `action: 'clear'` only removes the tags; `action: 'alive'` says whether the tagged row is still
+ * in the page (a virtualized list may have redrawn it after the scroll).
+ *
+ * Runs INSIDE the page (self-contained).
+ * @param {{ avatarLabel?: string, index?: number, labels?: object, action?: 'tag'|'clear'|'alive' }} arg
+ * @returns {{ found: boolean, alive?: boolean, tag?: string, hasRole?: boolean, rect?: object, avatars?: number }}
+ */
+export const tagReport = (arg) => {
+  const clear = () => document.querySelectorAll('[data-toc-open],[data-toc-open-avatar]').forEach((e) => {
+    e.removeAttribute('data-toc-open');
+    e.removeAttribute('data-toc-open-avatar');
+  });
+  if (arg?.action === 'alive') return { found: true, alive: Boolean(document.querySelector('[data-toc-open="1"]')?.isConnected) };
+  clear();
+  if (arg?.action === 'clear') return { found: true };
+
+  const L = (arg && arg.labels) || {};
+  const list = Array.isArray(L.sectionDirectReports) ? L.sectionDirectReports.filter((x) => typeof x === 'string' && x) : [];
+  const SECTION = new RegExp(
+    list.length ? list.map((x) => '(?:' + x + ')').join('|') : 'relat[oó]rios diretos|direct repor|subordinad',
+    'i',
+  );
+  const isVisible = (el) => {
+    const r = el.getBoundingClientRect();
+    return r.width > 2 && r.height > 2;
+  };
+  const section = Array.from(document.querySelectorAll('section[aria-label]')).find(
+    (s) => isVisible(s) && SECTION.test(s.getAttribute('aria-label') || ''),
+  );
+  const scope = section ?? document;
+  const avatars = Array.from(scope.querySelectorAll('[role="img"][aria-label]')).filter(
+    (img) => img.getAttribute('aria-label') === arg.avatarLabel && isVisible(img),
+  );
+  const avatar = avatars[Math.min(arg.index ?? 0, avatars.length - 1)];
+  if (!avatar) return { found: false, avatars: avatars.length };
+
+  const ROW_ROLES = /^(listitem|row|option|button|link|treeitem|menuitem)$/;
+  const isRow = (el) =>
+    el.tagName !== 'BUTTON' && (el.tagName === 'LI' || el.tagName === 'A' || ROW_ROLES.test(el.getAttribute('role') || ''));
+  let row;
+  for (let el = avatar.parentElement; el && el !== section && el !== document.body; el = el.parentElement) {
+    if (isRow(el)) {
+      row = el;
+      break;
+    }
+  }
+  if (!row) {
+    // No list item, no clickable container: the ancestor just under whatever holds several avatars.
+    row = avatar;
+    while (row.parentElement && row.parentElement !== section && row.parentElement.querySelectorAll('[role="img"][aria-label]').length <= 1) {
+      row = row.parentElement;
+    }
+  }
+  // Phase 1 of a tag scrolls; phase 2 (`scroll: false`) tags again without moving anything. A list
+  // that redraws on scroll (virtualized) hands back NEW elements a frame after the scroll, which
+  // drops the tag: the caller waits when `scrollable`, then tags again in place.
+  if (arg.scroll !== false) row.scrollIntoView({ block: 'center', inline: 'nearest' });
+  row.setAttribute('data-toc-open', '1');
+  avatar.setAttribute('data-toc-open-avatar', '1');
+  let scrollable = false;
+  for (let el = row.parentElement; el && el !== document.documentElement && !scrollable; el = el.parentElement) {
+    const overflow = getComputedStyle(el).overflowY;
+    scrollable = el.scrollHeight > el.clientHeight + 4 && overflow !== 'visible' && overflow !== 'hidden';
+  }
+  const r = row.getBoundingClientRect();
+  return {
+    found: true,
+    scrollable,
+    tag: row.tagName.toLowerCase(),
+    hasRole: Boolean(row.getAttribute('role')),
+    rect: { w: Math.round(r.width), h: Math.round(r.height) },
+    avatars: avatars.length,
+  };
 };
 
 /**
@@ -346,7 +501,8 @@ export const readPersonDetails = (arg = null) => {
 
   for (let i = 0; i < leaves.length - 1; i++) {
     const possibleLabel = leaves[i].replace(/:$/, '');
-    if (possibleLabel.length > 40 || !LABELS.test(possibleLabel)) continue;
+    // A clock reading is never a label ("11:42 AM - Your local time" matches "local").
+    if (possibleLabel.length > 40 || /\d{1,2}:\d{2}/.test(possibleLabel) || !LABELS.test(possibleLabel)) continue;
 
     const value = leaves[i + 1];
     // The next one also being a label means this one had no visible value.
@@ -361,15 +517,32 @@ export const readPersonDetails = (arg = null) => {
   const belowName = nameIndex >= 0 ? texts.slice(nameIndex + 1, nameIndex + 5) : [];
 
   // A phone can also come from a label/value pair ("Telefone comercial").
+  // The e-mails that sit UNDER an e-mail label of the card: the card's own statement of
+  // whose address it is, as opposed to any address that merely appears in the text.
+  const labeledEmails = [];
   for (const [label, value] of Object.entries(fields)) {
-    if (PHONE_LABEL.test(label) && PHONE_REGEX.test(value)) phones.add(value);
-    if (EMAIL_LABEL.test(label) && value.includes('@')) emails.add(value.toLowerCase());
+    // match(), not test(): PHONE_REGEX is global, and test() would remember lastIndex.
+    if (PHONE_LABEL.test(label) && (value.match(PHONE_REGEX) ?? []).length) phones.add(value);
+    if (EMAIL_LABEL.test(label)) {
+      for (const found of value.match(EMAIL_REGEX) ?? []) {
+        emails.add(found.toLowerCase());
+        if (!labeledEmails.includes(found.toLowerCase())) labeledEmails.push(found.toLowerCase());
+      }
+    }
   }
+
+  // "11:42 AM - Your local time": a line, not a label/value pair, so it is kept as a field
+  // of its own. Not named "Local time": that would match the office label ("local").
+  const timeLine = texts.find((t) => t.length < 60 && /local time|hora local|heure locale/i.test(t));
+  if (timeLine && !fields['Current time']) fields['Current time'] = timeLine.replace(/\s*[-\u2013\u2014]\s*(your\s+)?(local time|hora local|heure locale).*$/i, '').trim() || timeLine;
 
   return {
     name: title || undefined,
     lines: belowName,
     emails: [...emails],
+    // Only trusted as authoritative when the card itself was identified (scope 'card').
+    labeledEmails: insideCard ? labeledEmails : [],
+    labeledEmailsAnywhere: labeledEmails,
     phones: [...phones],
     fields,
     texts: texts.slice(0, 80),
@@ -454,18 +627,30 @@ export const visiblePanel = (arg) => {
  * Namesakes become a single person -- a real limitation of this approach,
  * recorded here on purpose.
  */
+// Letters NFD does not decompose: a Vietnamese "đ" or a Nordic "ø" sit in the
+// address as plain "d" and "o", and left alone they split the name in two.
+const FOLD = { 'đ': 'd', 'ø': 'o', 'ł': 'l', 'ß': 'ss', 'æ': 'ae', 'œ': 'oe', 'ð': 'd', 'þ': 'th' };
 const stripAccents = (t) =>
   (t || '')
     .normalize('NFD')
     .replace(/\p{Diacritic}/gu, '')
-    .toLowerCase();
+    .toLowerCase()
+    .replace(/[đøłßæœðþ]/g, (c) => FOLD[c]);
 
 /** Parts of the name worth comparing: no punctuation, initials or "(Externo)". */
-const nameParts = (name) =>
-  stripAccents(name)
+// Particles of compound surnames: "Maria dos Santos" and "Maria Santos" are one person, and
+// one side of the screen often drops them.
+const PARTICLES = new Set(['dos', 'das', 'del', 'van', 'von', 'der', 'den', 'los', 'las', 'the']);
+const nameParts = (name) => {
+  const words = stripAccents(name)
     .replace(/\([^)]*\)/g, ' ')
     .split(/[^a-z]+/)
-    .filter((p) => p.length > 2);
+    .filter(Boolean);
+  const long = words.filter((p) => p.length > 2 && !PARTICLES.has(p));
+  // A name made only of short words ("Li Wu") has nothing left otherwise, and
+  // would never match any address.
+  return long.length ? long : words.filter((p) => p.length > 1);
+};
 
 /**
  * Which of the on-screen e-mails is the person in focus's?
@@ -500,6 +685,63 @@ export function pickEmail(name, emails = []) {
 }
 
 /**
+ * The address to take from a card already verified (by name) to be `name`'s.
+ *
+ * 1. A value under an e-mail LABEL inside the card is authoritative: Teams states it, so
+ *    it is taken even when the local part does not resemble the name (nicknames, aliases).
+ *    The only exception is the signed-in user's own address on somebody else's card.
+ * 2. Otherwise, any address on the card whose local part resembles the name (pickEmail).
+ *    A loose address never overrides a labelled one.
+ * When the card could not be identified (scope 'document') a label is not enough on its own:
+ * it counts if it resembles the name or is the only labelled address.
+ *
+ * @param {{ emails?: string[], labeledEmails?: string[], labeledEmailsAnywhere?: string[], scope?: string }} details
+ * @param {{ own?: string[] }} options  addresses of the signed-in user, when known
+ * @returns {{ email: string|undefined, source: 'label'|'name'|undefined }}
+ */
+export function chooseEmail(name, details, { own = [] } = {}) {
+  const mine = new Set(own.filter(Boolean).map((e) => e.toLowerCase()));
+  const resembles = (e) => pickEmail(name, [e]) !== undefined;
+  const usable = (list) => (list ?? []).filter((e) => !mine.has(e.toLowerCase()) || resembles(e));
+
+  const cardLabeled = usable(details?.labeledEmails);
+  if (cardLabeled.length) return { email: cardLabeled[0], source: 'label' };
+
+  const anywhere = usable(details?.labeledEmailsAnywhere);
+  const guess = anywhere.find(resembles) ?? (anywhere.length === 1 ? anywhere[0] : undefined);
+  if (guess) return { email: guess, source: 'label' };
+
+  const email = pickEmail(name, details?.emails ?? []);
+  return { email, source: email ? 'name' : undefined };
+}
+
+/**
+ * Why no e-mail was taken from the card (or how one was), as COUNTS and a reason code
+ * only: the log is pasted around, and an address never goes into it.
+ *
+ * @param {string[]|object} source  the card's details, or just its e-mails
+ * @param {string[]} options.own   addresses of whoever is signed in / typed the seed, if known
+ * @returns {{ seen: number, rejected: number, reason: string|undefined, source?: string, line: string }}
+ */
+export function explainEmails(name, source = [], { own = [] } = {}) {
+  const details = Array.isArray(source) ? { emails: source } : source ?? {};
+  const emails = details.emails ?? [];
+  const seen = emails.length;
+  const mine = new Set(own.filter(Boolean).map((e) => e.toLowerCase()));
+  const chosen = chooseEmail(name, details, { own });
+  const rejected = chosen.email ? seen - 1 : seen;
+  let reason;
+  if (!seen) reason = 'none visible';
+  else if (!chosen.email) {
+    reason = emails.every((e) => mine.has(e.toLowerCase()))
+      ? 'belongs to the signed-in user'
+      : 'local part does not match the name';
+  }
+  const tail = reason ? ` (reason: ${reason})` : chosen.source === 'label' ? ' (taken from the e-mail label)' : '';
+  return { seen, rejected, reason, source: chosen.source, line: `card e-mails seen: ${seen}, rejected: ${rejected}${tail}` };
+}
+
+/**
  * Is the open card really the one of the person we think we opened?
  *
  * When the click does not switch the card, what stays on screen is the previous
@@ -520,6 +762,33 @@ export function isSamePerson(oneName, otherName) {
   if (a.size !== b.size) return false;
   for (const part of a) if (!b.has(part)) return false;
   return true;
+}
+
+/**
+ * "Is the card on screen this person's?", for checking where WE just clicked.
+ *
+ * Looser than isSamePerson on purpose. The managers list and the card's own header do not always
+ * spell a name alike: one shows two surnames where the other shows one, particles come and go,
+ * the order flips. Here the click is already known to have switched the card, so the question is
+ * only "is this who we aimed at": the same words, or the shorter name entirely inside the longer
+ * with at least two words in common. Never used to attribute data to a person (isSamePerson is).
+ */
+export function isSameFocus(oneName, otherName) {
+  const a = new Set(nameParts(oneName));
+  const b = new Set(nameParts(otherName));
+  if (a.size === 0 || b.size === 0) return true;
+  const [small, large] = a.size <= b.size ? [a, b] : [b, a];
+  for (const part of small) if (!large.has(part)) return false;
+  return small.size === large.size || small.size >= 2;
+}
+
+/** Do the two names have at least one word in common? (False means clearly two different people.) */
+export function sharesName(oneName, otherName) {
+  const a = new Set(nameParts(oneName));
+  const b = new Set(nameParts(otherName));
+  if (a.size === 0 || b.size === 0) return true;
+  for (const part of a) if (b.has(part)) return true;
+  return false;
 }
 
 /**

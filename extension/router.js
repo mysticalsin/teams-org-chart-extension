@@ -344,6 +344,8 @@ export function createRouter(deps) {
       // "Start from": the crawl below begins at whoever the climb finds. The descent
       // is the unchanged crawlOrgDom; only the e-mail it starts from differs.
       let startEmail = seedEmail;
+      let startOnCurrentCard;
+      let reopenRoot;
       if (startFrom !== 0) {
         if (!climbFrom) throw new Error('climbing the manager chain is not available in this build');
         broadcast({
@@ -369,7 +371,18 @@ export function createRouter(deps) {
           broadcast({ type: 'done', visited: 0, total: Object.keys(state.graph.people ?? {}).length });
           return;
         }
+        // The descent starts on the card the climb left open: it never depends on the
+        // climbed person's e-mail (which may not be confirmable), only recovery does.
         startEmail = climbed.email;
+        startOnCurrentCard = { name: climbed.name };
+        // The climbed person's own e-mail may be unreadable, and "Back" mostly does not go back: the way to
+        // get back to them is then to repeat the climb (the path from the typed e-mail is known).
+        reopenRoot = async () => {
+          const again = await climbFrom(page, config, {
+            seedEmail, levels: startFrom, graph: state.graph, shouldStop: () => state.stop, onProgress: broadcast,
+          });
+          return !again.error && !again.stopped;
+        };
         broadcast({ type: 'log', message: `starting point: ${climbed.name} (found via the manager chain)` });
       }
 
@@ -391,6 +404,10 @@ export function createRouter(deps) {
         config,
         graph: state.graph,
         seedEmail: startEmail,
+        // The typed e-mail is usually the signed-in user's own: never taken for somebody else.
+        ownEmails: [seedEmail],
+        startOnCurrentCard,
+        reopenRoot,
         maxDepth: scope.maxDepth,
         maxPeople: scope.maxPeople,
         full: Boolean(full),

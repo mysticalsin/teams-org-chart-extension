@@ -286,6 +286,26 @@ export function engine(op, payload = {}) {
       }
       return { found: true, visible: true };
     }
+    case 'focus': {
+      if (!el) return { found: false };
+      el.scrollIntoView({ block: 'center', inline: 'nearest' });
+      if (typeof el.focus === 'function') el.focus();
+      return { found: true, visible: isVisible(el) };
+    }
+    case 'dblclick': {
+      if (!el) return { found: false };
+      el.scrollIntoView({ block: 'center', inline: 'nearest' });
+      if (!isVisible(el)) return { found: true, visible: false };
+      const p = center(el);
+      for (const t of HOVER_EVENTS) fire(el, t, p);
+      for (const detail of [1, 2]) {
+        for (const t of PRESS_EVENTS) fire(el, t, p, { detail });
+        if (typeof el.focus === 'function') el.focus();
+        for (const t of RELEASE_EVENTS) fire(el, t, p, { buttons: 0, detail: t === 'click' ? detail : 0 });
+      }
+      fire(el, 'dblclick', p, { buttons: 0, detail: 2 });
+      return { found: true, visible: true };
+    }
     case 'stash': {
       if (!el) return { found: false };
       // The attribute lets the caller re-find this element with a plain CSS

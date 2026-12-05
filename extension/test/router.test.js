@@ -523,13 +523,19 @@ test('preflightPermission asks for the optional debugger permission once per cal
 /* --- review fixes: lock, stop, port, store errors --- */
 
 const flushMicrotasks = () => new Promise((r) => setTimeout(r, 15));
+// Waits for a condition instead of a fixed sleep: under heavy machine load the
+// async chain (storage fakes, lock, heartbeat) can take longer than 15 ms.
+async function until(check, ms = 3000) {
+  const deadline = Date.now() + ms;
+  while (!check() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 10));
+}
 
 test('the lock heartbeat starts as soon as the lock is taken, not after login, and stops in the same finally', { timeout: 10000 }, async () => {
   let loginDone;
   const env = setup({ waitForLogin: () => new Promise((r) => (loginDone = () => r(true))) });
   await withCompany(env);
   await startCrawl(env);
-  await flushMicrotasks();
+  await until(() => env.timers.started >= 1 && typeof loginDone === 'function');
   assert.equal(env.timers.started, 1, 'heartbeat running while still waiting for the login');
   assert.equal(env.timers.active.size, 1);
   loginDone();
@@ -552,7 +558,9 @@ test('a heartbeat tick keeps the lock fresh while the crawl is still opening Tea
   const env = setup({ clock: () => t, waitForLogin: () => new Promise((r) => (loginDone = () => r(true))) });
   await withCompany(env);
   await startCrawl(env);
-  await flushMicrotasks();
+  // The crawl is waiting for the login: setLockTab (a read-modify-write of the same lock) is done, so
+  // the tick below cannot be overwritten by it. A fixed number of microtask flushes was not enough under load.
+  await until(() => typeof loginDone === 'function');
   t += LOCK_STALE_MS - 1000;
   await env.tick();
   t += LOCK_STALE_MS - 1000; // 58 s after the start: stale without the refresh above
@@ -859,4 +867,35 @@ test('zero-reports warning: startFrom 0 and a seed with no direct reports emits 
   await startCrawl(env2, { startFrom: 'top' });
   await env2.router.settled();
   assert.ok(!events2.some((e) => e.type === 'warning'));
+});
+
+test('the crawl starts on the card the climb left open: startOnCurrentCard = the climbed name, even with no e-mail', { timeout: 10000 }, async () => {
+  const env = climbEnv({ climbFrom: async () => ({ name: 'Boss, Top', email: undefined, emailReason: 'none visible', chain: [] }) });
+  await withCompany(env);
+  const events = [];
+  env.router.subscribe((e) => events.push(e));
+  await startCrawl(env, { startFrom: 'top' });
+  await env.router.settled();
+  const crawl = env.seen.crawls[0];
+  assert.deepEqual(crawl.startOnCurrentCard, { name: 'Boss, Top' });
+  assert.equal(crawl.seedEmail, undefined, 'never falls back to the typed seed e-mail');
+  assert.ok(events.some((e) => e.message === 'starting point: Boss, Top (found via the manager chain)'));
+  assert.equal(events.at(-1).type, 'done');
+});
+
+test('with an e-mail the climb confirmed, it is passed along for recovery', { timeout: 10000 }, async () => {
+  const env = climbEnv();
+  await withCompany(env);
+  await startCrawl(env, { startFrom: 'top' });
+  await env.router.settled();
+  assert.deepEqual(env.seen.crawls[0].startOnCurrentCard, { name: CLIMBED.name });
+  assert.equal(env.seen.crawls[0].seedEmail, CLIMBED.email);
+});
+
+test('startFrom 0 never sets startOnCurrentCard', { timeout: 10000 }, async () => {
+  const env = climbEnv();
+  await withCompany(env);
+  await startCrawl(env);
+  await env.router.settled();
+  assert.equal(env.seen.crawls[0].startOnCurrentCard, undefined);
 });

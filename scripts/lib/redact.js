@@ -379,3 +379,27 @@ export function assertOutputsClean(texts, names, seed) {
     assertNoPhone(text, label);
   }
 }
+
+/* ------------------------------------------------------------------------------------------------
+ * Helpers of scripts/live-discover-descent.mjs (why opening a direct report fails).
+ * ---------------------------------------------------------------------------------------------- */
+
+/** "Direct reports (13)" / "Relatórios diretos: 13" -> 13; null when the text carries no count. */
+export function declaredCount(...texts) {
+  for (const t of texts) {
+    const m = /\((\d{1,4})\)|[:\s](\d{1,4})\s*$/.exec(String(t ?? '').trim().slice(0, 160));
+    if (m) return Number(m[1] ?? m[2]);
+  }
+  return null;
+}
+
+/** Playwright click error text -> a coarse class, so a run says WHY a click failed without any locator text. */
+export function classifyClickError(message) {
+  const m = String(message ?? '');
+  if (!m) return 'none';
+  if (/detach|not attached|removed|no longer|not stable|element is not visible|outside of the viewport/i.test(m)) return 'vanished';
+  if (/intercept|subtree intercepts|pointer events/i.test(m)) return 'intercepted';
+  if (/timeout|waiting for/i.test(m)) return 'timeout';
+  if (/strict mode/i.test(m)) return 'ambiguous';
+  return 'other';
+}

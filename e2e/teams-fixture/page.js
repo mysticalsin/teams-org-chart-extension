@@ -14,9 +14,24 @@
  *
  * State lives in JS, keyed by e-mail. window.__FIXTURE = { people, peers, me, options } is set by index.js.
  * Options: trustedCardOnly (the avatar ignores synthetic clicks), managersTrustedOnly (the entries of the
- * Managers list switch the card like any other, but ignore synthetic clicks: the real tenant), delayMs (render delay), and the
+ * Managers list switch the card like any other, but ignore synthetic clicks: the real tenant), backWrongEvery (N: every Nth Back press lands on the GRANDPARENT instead of the parent), chatOpenEvery (N:
+ * every Nth open of a direct report lands on the CHAT view instead of the profile), profileTab (with realCardLayout: the card has tabs Overview / Profile / Organization and the contact fields
+ * (Email, Mobile, Company, Manager) live ONLY on Profile; Overview and Organization carry none), backWorksEvery (N:
+ * "Back to previous profile" is there but only returns to the parent on every Nth press, else it does nothing),
+ * rowOpenVia ('row' | 'avatar' | 'enter' | 'dblclick': the ONLY interaction on a direct report's row that opens
+ * their profile; default: a click anywhere on the row, Enter or a double click), buttonOpensProfile (the old fixture:
+ * the inner "View profile" button opens the profile; by default it goes to a chat-like view, as on the real tenant),
+ * virtualReports ({ visible: N }: the Direct reports list scrolls and only the N rows near the viewport, with their
+ * "View profile" buttons, are in the DOM; the rest are drawn when scrolled to, as Teams does), nameOverrides ({ email: { first, last } } renames people, e.g. accents and two surnames),
+ * managerListShortNames (the Managers list shows only the FIRST surname, the card shows them all),
+ * flickerFor / flickerMs (ONCE: switching to that e-mail through the Managers list lands on it, then 400 ms later the card
+ * shows the PREVIOUS person for flickerMs before settling again), nearestManagerOnly (only the LAST entry of the Managers list, the direct manager, switches the card;
+ * the others ignore any click, trusted or not), hideEmailFor
+ * (list of e-mails whose card shows NO e-mail row, as a real card may), realCardLayout (the real
+ * tenant's card: ONE field tab, Overview, with labelled Email / Mobile / Company / Manager rows and a
+ * local-time line, no Contact tab, and the signed-in user's address as a decoy inside the card), delayMs (render delay), and the
  * optional realism knobs loadMs (deep-link load), switchMs (profile switch), tabMs (card tab click).
- * options.org === 'large' is resolved by index.js (it picks which cast goes into window.__FIXTURE).
+ * options.org is resolved by index.js (it picks which cast goes into window.__FIXTURE).
  * options.lang === 'fr' renders the UI words in French (default: English), to test that the crawler's
  * label lists, not hardcoded words, find the tab and the sections.
  */
@@ -36,19 +51,27 @@
       managers: 'Managers', focus: 'Person in focus', reports: 'Direct reports', peers: 'Works with',
       view: 'View profile of ', back: 'Back to previous profile', moreFor: 'Show more people working with ',
       more: 'Show more', overview: 'Overview', contact: 'Contact', organization: 'Organization',
+      profile: 'Profile', chat: 'Chat', shared: 'Shared', notes: 'Notes', storyline: 'Storyline',
       present: 'Available', email: 'Email', phone: 'Work phone', office: 'Office', department: 'Department',
+      mobile: 'Mobile', company: 'Company', manager: 'Manager', localTime: 'Your local time', signedIn: 'Signed in as ',
     },
     fr: {
       managers: 'Responsables', focus: 'Personne en focus', reports: 'Subordonn\u00e9s directs', peers: 'Travaille avec',
       view: 'Afficher le profil de ', back: 'Revenir au profil pr\u00e9c\u00e9dent', moreFor: 'Afficher plus de personnes travaillant avec ',
       more: 'Afficher plus', overview: "Vue d'ensemble", contact: 'Contact', organization: 'Organisation',
+      profile: 'Profil', chat: 'Conversation', shared: 'Partag\u00e9', notes: 'Notes', storyline: 'Storyline',
       present: 'Disponible', email: 'E-mail', phone: 'T\u00e9l\u00e9phone professionnel', office: 'Bureau', department: 'Service',
+      mobile: 'Mobile', company: 'Soci\u00e9t\u00e9', manager: 'Responsable', localTime: 'Heure locale', signedIn: 'Connect\u00e9 en tant que ',
     },
   };
   var T = WORDS[options.lang] || WORDS.en;
 
   var byEmail = {};
-  F.people.concat(F.peers).forEach(function (person) { byEmail[person.email] = person; });
+  F.people.concat(F.peers).forEach(function (person) {
+    var rename = (options.nameOverrides || {})[person.email];
+    if (rename) { person.first = rename.first; person.last = rename.last; }
+    byEmail[person.email] = person;
+  });
 
   var shown = function (p) { return p.last + ', ' + p.first; };
   var full = function (p) { return p.first + ' ' + p.last; };
@@ -117,6 +140,10 @@
   // ---- state: the profile stack of the card --------------------------------
   var stack = [];
   var tab = 'overview';
+  var flicker = null;
+  // The inner "View profile" button of a direct report leaves the card for the chat: tabs collapse, no Organization tab.
+  var chatMode = false;
+  var flickered = false;
 
   function emailFromHash() {
     var m = /[?&]users=([^&]+)/.exec(location.hash);
@@ -143,20 +170,45 @@
   }
 
   function openCard(email) {
+    chatMode = false;
     stack = [email];
     tab = 'overview';
     renderCard();
   }
 
-  function pushProfile(email) {
-    setTimeout(function () { stack.push(email); tab = 'overview'; renderCard(); }, switchDelay);
+  function pushProfile(email, viaManagers) {
+    setTimeout(function () {
+      var previous = stack[stack.length - 1];
+      chatMode = false;
+      stack.push(email);
+      tab = 'overview';
+      renderCard();
+      if (viaManagers && options.flickerFor === email && !flickered) {
+        flickered = true;
+        // Lands, then briefly shows the person we came from (a card that is still settling).
+        setTimeout(function () { flicker = previous; renderCard(); }, 400);
+        setTimeout(function () { flicker = null; renderCard(); }, 400 + (options.flickerMs || 800));
+      }
+    }, switchDelay);
   }
 
+  var backPresses = 0;
+  var wrongPresses = 0;
+  var chatOpens = 0;
   function popProfile() {
-    setTimeout(function () { stack.pop(); tab = 'overview'; renderCard(); }, switchDelay);
+    // "Back" is on screen but, as on the real tenant, usually does not return to the parent.
+    if (options.backWorksEvery && (backPresses += 1) % options.backWorksEvery !== 0) return;
+    var wrong = options.backWrongEvery && (wrongPresses += 1) % options.backWrongEvery === 0;
+    setTimeout(function () {
+      chatMode = false;
+      stack.pop();
+      if (wrong && stack.length > 1) stack.pop(); // the grandparent: a card that is not the one we expect
+      tab = 'overview';
+      renderCard();
+    }, switchDelay);
   }
 
-  function closeCard() { stack = []; host.textContent = ''; }
+  function closeCard() { chatMode = false; stack = []; host.textContent = ''; }
 
   document.addEventListener('keydown', function (event) {
     if (event.key === 'Escape' && stack.length) closeCard();
@@ -167,33 +219,98 @@
     return el('div', { class: 'row' }, [el('span', { text: label }), v]);
   }
 
-  function personItem(person, kind) {
-    var button = el('button', { 'aria-label': T.view + shown(person), type: 'button' });
+  function personItem(person, kind, nearest) {
+    var listed = kind === 'manager' && options.managerListShortNames ? person.last.split(' ')[0] + ', ' + person.first : shown(person);
+    var button = el('button', { 'aria-label': T.view + listed, type: 'button' });
+    var avatar = el('span', { class: 'avatar', role: 'img', 'aria-label': listed, text: initials(person) });
+    var children = [avatar, el('span', { text: person.title }), el('span', { text: T.present }), button]; // presence: noise the reader must ignore
+
+    if (kind !== 'manager' && !options.buttonOpensProfile) {
+      // The real tenant, as far as it was seen: the avatar sits a few levels under a clickable ROW
+      // CONTAINER (a div with role=button, NOT the <li>), which carries the same "View profile of"
+      // label as the inner button (two elements per person). Clicking that container, or the
+      // avatar in it, opens the profile and the card stays on the Organization tab; the inner
+      // button goes to the CHAT without switching the person. The <li> itself has no handler: a
+      // click dispatched on it (not at a point inside it) reaches nothing.
+      var via = options.rowOpenVia;
+      var open = function (event) {
+        tell('view-' + (event.isTrusted ? 'trusted' : 'synthetic'));
+        pushProfile(person.email, false);
+        // A stray open: this one lands on the chat view, as some opens did on the real tenant.
+        if (options.chatOpenEvery && (chatOpens += 1) % options.chatOpenEvery === 0) {
+          setTimeout(function () { chatMode = true; renderCard(); }, switchDelay + 5);
+        }
+      };
+      button.setAttribute('style', 'position:absolute;right:0;top:0;width:28px;height:100%;opacity:0;border:0;padding:0;cursor:pointer');
+      button.addEventListener('click', function (event) {
+        event.stopPropagation();
+        tell('button-chat');
+        chatMode = true;
+        renderCard();
+      });
+      var nested = el('div', {}, [el('div', {}, [el('div', { style: 'display:flex' }, [avatar])])]);
+      var rowBox = el(
+        'div',
+        { role: 'button', tabindex: '0', 'aria-label': T.view + listed, style: 'display:flex;align-items:center;gap:8px;width:100%;height:100%;position:relative' },
+        [nested, el('span', { text: person.title }), el('span', { text: T.present }), button],
+      );
+      rowBox.addEventListener('click', function (event) {
+        if (via === 'avatar' || via === 'enter' || via === 'dblclick') return;
+        if (via === 'row' && event.target !== rowBox) return;
+        open(event);
+      });
+      avatar.addEventListener('click', function (event) { if (via === 'avatar') open(event); });
+      rowBox.addEventListener('keydown', function (event) { if (event.key === 'Enter' && (!via || via === 'enter')) open(event); });
+      rowBox.addEventListener('dblclick', function (event) { if (via === 'dblclick') open(event); });
+      return el('li', { 'data-email': person.email }, [rowBox]);
+    }
+
     button.addEventListener('click', function (event) {
       // Entries of the Managers list are clickable like the direct reports (they switch the card to
       // that person); on the real tenant a synthetic click is ignored there, hence the option.
       var prefix = kind === 'manager' ? 'manager' : 'view';
       tell(prefix + (event.isTrusted ? '-trusted' : '-synthetic'));
       if (kind === 'manager' && options.managersTrustedOnly && !event.isTrusted) return;
-      pushProfile(person.email);
+      if (kind === 'manager' && options.nearestManagerOnly && !nearest) { tell('manager-ignored'); return; }
+      pushProfile(person.email, kind === 'manager');
     });
-    return el('li', { 'data-email': person.email }, [
-      el('span', { class: 'avatar', role: 'img', 'aria-label': shown(person), text: initials(person) }),
-      el('span', { text: person.title }),
-      el('span', { text: T.present }), // presence noise the reader must ignore
-      button,
-    ]);
+    return el('li', { 'data-email': person.email }, children);
   }
 
   function section(label, children) {
     return el('section', { 'aria-label': label }, [el('h3', { text: label })].concat(children));
   }
 
+  var ROW_H = 44;
+  function virtualReports(reports) {
+    var visible = options.virtualReports.visible || 4;
+    var box = el('div', { style: 'height:' + (ROW_H * visible) + 'px;overflow-y:auto;position:relative' });
+    var spacer = el('ul', { style: 'height:' + (ROW_H * reports.length) + 'px;position:relative;margin:0;padding:0' });
+    box.appendChild(spacer);
+    // jsdom has no layout: give the container the sizes the CSS above gives it in a browser.
+    if (/jsdom/i.test(navigator.userAgent)) {
+      Object.defineProperty(box, 'clientHeight', { get: function () { return ROW_H * visible; } });
+      Object.defineProperty(box, 'scrollHeight', { get: function () { return ROW_H * reports.length; } });
+    }
+    var draw = function () {
+      var first = Math.max(0, Math.floor(box.scrollTop / ROW_H));
+      spacer.textContent = '';
+      reports.slice(first, first + visible).forEach(function (r, i) {
+        var item = personItem(r);
+        item.setAttribute('style', 'position:absolute;left:0;right:0;top:' + ((first + i) * ROW_H) + 'px');
+        spacer.appendChild(item);
+      });
+    };
+    box.addEventListener('scroll', draw);
+    draw();
+    return el('section', { 'aria-label': T.reports }, [el('h3', { text: T.reports + ' (' + reports.length + ')' }), box]);
+  }
+
   function orgPanel(email) {
     var person = byEmail[email];
     var out = [];
     var managers = chainOf(email);
-    if (managers.length) out.push(section(T.managers, [el('ul', {}, managers.map(function (m) { return personItem(m, 'manager'); }))]));
+    if (managers.length) out.push(section(T.managers, [el('ul', {}, managers.map(function (m, i) { return personItem(m, 'manager', i === managers.length - 1); }))]));
     out.push(
       el('section', { 'aria-label': T.focus }, [
         el('span', { class: 'avatar', role: 'img', 'aria-label': shown(person), text: initials(person) }),
@@ -201,7 +318,8 @@
       ]),
     );
     var reports = reportsOf(email);
-    if (reports.length) out.push(section(T.reports, [el('ul', {}, reports.map(function (r) { return personItem(r); }))]));
+    if (reports.length && options.virtualReports) out.push(virtualReports(reports));
+    else if (reports.length) out.push(section(T.reports, [el('ul', {}, reports.map(function (r) { return personItem(r); }))]));
     var peers = peersOf(email);
     if (peers.length) {
       out.push(section(T.peers, [
@@ -214,10 +332,28 @@
 
   function panelFor(email) {
     var person = byEmail[email];
+    var hide = (options.hideEmailFor || []).indexOf(email) >= 0;
+    var emailRow = function () { return hide ? null : kv(T.email, person.email, 'mailto:' + person.email); };
+    if (options.realCardLayout && options.profileTab && tab === 'overview') {
+      return [el('div', { text: person.title }), el('div', { text: '11:42 AM - ' + T.localTime })];
+    }
+    if (options.realCardLayout && tab !== 'organization') {
+      var boss = person.manager && byEmail[person.manager];
+      return [
+        el('div', { text: person.title }),
+        emailRow(),
+        kv(T.mobile, person.phone),
+        kv(T.company, 'Contoso'),
+        boss ? kv(T.manager, shown(boss)) : null,
+        el('div', { text: '11:42 AM - ' + T.localTime }),
+        // The decoy: the signed-in user's address, inside the card, NOT under a label.
+        el('div', { text: T.signedIn + F.me }),
+      ];
+    }
     if (tab === 'organization') return orgPanel(email);
     if (tab === 'contact') {
       return [
-        kv(T.email, person.email, 'mailto:' + person.email),
+        emailRow(),
         kv(T.phone, person.phone, 'tel:' + person.phone.replace(/[^+\d]/g, '')),
         kv(T.office, person.office),
       ];
@@ -225,16 +361,18 @@
     return [
       el('div', { text: person.title }),
       kv(T.department, person.dept),
-      kv(T.email, person.email, 'mailto:' + person.email),
+      emailRow(),
     ];
   }
 
-  var TABS = [['overview', T.overview], ['contact', T.contact], ['organization', T.organization]];
+  var TABS = options.realCardLayout
+    ? (options.profileTab ? [['overview', T.overview], ['profile', T.profile], ['organization', T.organization]] : [['overview', T.overview], ['organization', T.organization]])
+    : [['overview', T.overview], ['contact', T.contact], ['organization', T.organization]];
 
   function renderCard() {
     host.textContent = '';
     if (!stack.length) return;
-    var email = stack[stack.length - 1];
+    var email = flicker || stack[stack.length - 1];
     var person = byEmail[email];
 
     var dialog = el('dialog', { open: '', 'data-tid': 'profile-card' });
@@ -249,13 +387,14 @@
 
     var list = el('div', { role: 'tablist' });
     var panel = el('div', { role: 'tabpanel' });
-    var buttons = TABS.map(function (t) {
+    var TABSHERE = chatMode ? [['chat', T.chat], ['shared', T.shared], ['notes', T.notes], ['storyline', T.storyline]] : TABS;
+    var buttons = TABSHERE.map(function (t) {
       var b = el('button', { role: 'tab', type: 'button', 'aria-selected': String(t[0] === tab), text: t[1] });
       b.addEventListener('click', function () {
         // The tab bar keeps its elements (aria-selected flips in place); only the panel is redrawn.
         setTimeout(function () {
           tab = t[0];
-          buttons.forEach(function (x, i) { x.setAttribute('aria-selected', String(TABS[i][0] === tab)); });
+          buttons.forEach(function (x, i) { x.setAttribute('aria-selected', String(TABSHERE[i][0] === tab)); });
           fillPanel();
         }, tabDelay);
       });
@@ -267,7 +406,8 @@
 
     function fillPanel() {
       panel.textContent = '';
-      panelFor(email).forEach(function (n) { panel.appendChild(n); });
+      if (chatMode) return;
+      panelFor(email).forEach(function (n) { if (n) panel.appendChild(n); });
     }
     fillPanel();
     host.appendChild(dialog);

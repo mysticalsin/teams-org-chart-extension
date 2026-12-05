@@ -228,10 +228,14 @@ the seed are recorded but never explored. `POST /api/crawl` therefore takes `sta
 this person), `1`, `2`, `3` (levels up) or `"top"`; anything else is a 400.
 
 - **How:** `climbFrom` (`extension/core/crawlDom.js`, rules in `extension/core/climb.js`) deep links to
-  the seed, opens the card and the Organization tab, and reads the managers section. Teams lists it
-  top-down, so `"top"` is the first item and N levels up is the item N from the end (a chain shorter
-  than N lands on the top, with a log note). It clicks that entry, verifies by name that the card
-  switched (escalating once if not), and reads the person's e-mail from their card.
+  the seed, opens the card and the Organization tab, and climbs **hop by hop**: read the panel
+  (Organization tab re-opened first), click the LAST managers item (the nearest manager; on the real
+  tenant only that entry switched the card reliably, so there is no jump to the Nth item), verify by
+  name that the card switched (escalating once if not), read the new card's own managers, repeat
+  until N hops or nobody is above (`"top"`). A chain that ends before N hops stops there, with a
+  log note. A failed hop fails naming its number. The last card's e-mail is read when possible.
+- **Startup:** the deep link, the chat header, the card and the person in focus are one unit,
+  retried up to three times (2 s, 4 s, 6 s, each retry logged), in the climb and in `crawlOrgDom`'s own open.
 - **Then:** the router runs the existing `crawlOrgDom` with `seedEmail` = the climbed e-mail and the
   chosen depth. The descent is not forked. Every manager seen on the way up goes into the graph, and
   `graph.seed` is where the crawl began.
