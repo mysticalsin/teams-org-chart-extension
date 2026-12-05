@@ -623,11 +623,11 @@ async function readOrgPanelAll(page, L, step = () => {}) {
 }
 
 /**
- * Scrolls the direct reports list from the top until an entry labelled `label` is on screen.
+ * Scrolls the direct reports list from the top until an element matching `selector` is on screen.
  * Resolves true when it is. A list that does not scroll is checked once.
  */
-async function scrollToLabel(page, L, label) {
-  const shown = () => page.locator(ariaSelector(label)).filter({ visible: true }).count().catch(() => 0);
+async function scrollToSelector(page, L, selector) {
+  const shown = () => page.locator(selector).filter({ visible: true }).count().catch(() => 0);
   const probe = await page.evaluate(scrollReportsPanel, { labels: L.panel, action: 'top' }).catch(() => undefined);
   if (probe?.scrollable) await page.waitForTimeout(SCROLL_SETTLE_MS);
   if ((await shown()) > 0) return true;
@@ -639,6 +639,129 @@ async function scrollToLabel(page, L, label) {
     if (at.atEnd) return false;
   }
   return false;
+}
+
+/** A value for a double-quoted CSS attribute selector. */
+const attrValue = (value) => String(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+
+/**
+ * The ROW of a direct report: the innermost list item that holds the person's avatar, found by
+ * the avatar's own label (who they are), and the index among same-named rows when there are
+ * namesakes. Never by the "View profile" label: it matches twice per person, and the button
+ * itself opens the chat, not the card.
+ */
+const rowSelector = (report) =>
+  `section[aria-label] li:has([role="img"][aria-label="${attrValue(report.rowLabel)}"]):not(:has(li))`;
+const avatarSelector = (report) => `section[aria-label] li [role="img"][aria-label="${attrValue(report.rowLabel)}"]`;
+
+/**
+ * Finds the row on screen, scrolled into view (and the element looked up again after the scroll:
+ * a list that recycles rows hands back a NEW element). Re-opens a collapsed list and walks a
+ * virtualized one, up to three tries, like findButton.
+ */
+async function findRow(page, report, step, L = LEGACY) {
+  const attempt = async (index) => {
+    const row = page.locator(rowSelector(report)).filter({ visible: true }).nth(index);
+    if ((await row.count().catch(() => 0)) === 0) return undefined;
+    await row.scrollIntoViewIfNeeded({ timeout: 2500 }).catch(() => {});
+    return (await row.isVisible().catch(() => false)) ? row : undefined;
+  };
+  const index = report.rowIndex ?? 0;
+  const found = await attempt(index);
+  if (found) return found;
+
+  if (await expandLists(page, () => {}, L)) {
+    step('   the list had collapsed; I reopened it and searched again');
+    const again = await attempt(index);
+    if (again) return again;
+  }
+  for (let tryNo = 1; tryNo <= 3; tryNo++) {
+    if (!(await scrollToSelector(page, L, rowSelector(report)))) break;
+    step(`   scrolled the list to ${report.name} (try ${tryNo} of 3)`);
+    const revealed = await attempt(tryNo === 1 ? index : 0);
+    if (revealed) return revealed;
+    await page.waitForTimeout(SCROLL_SETTLE_MS * 2);
+  }
+  return undefined;
+}
+
+/** How long a fallback way of opening a person gets to switch the card. */
+const FALLBACK_WAIT_MS = 4000;
+
+/**
+ * Opens a person from the list of the Organization tab and waits for the card to switch.
+ *
+ * A direct report is opened by clicking their ROW. The inner "View profile" button is NEVER
+ * clicked: on the real tenant it leaves the Organization tab for the CHAT (tabs Chat / Shared /
+ * Notes / Storyline), and a card that did not switch cost every report but one in a live run.
+ * Order, each verified by the card switching: row click (once more after escalating to trusted
+ * clicks), avatar click, focus + Enter, double click on the row.
+ *
+ * `row: false` (managers, or a reading without row data) keeps the old button click.
+ *
+ * @returns {Promise<{ found: boolean, switched: boolean, via?: string }>}
+ */
+async function openReport(page, report, { step, L, before, limitMs, row = true, escalate = async () => false, memory = {} }) {
+  if (!row || !report.rowLabel) {
+    const button = await findButton(page, report, step, L);
+    if (!button) return { found: false, switched: false };
+    await button.click({ timeout: 8000 }).catch(() => {});
+    let switched = await waitForFocusChange(page, before, limitMs, L);
+    if (!switched && (await escalate())) {
+      await button.click({ timeout: 8000 }).catch(() => {});
+      switched = await waitForFocusChange(page, before, limitMs, L);
+    }
+    return { found: true, switched, via: 'button' };
+  }
+
+  const ways = [
+    ['row click', (rowLoc) => rowLoc.click({ timeout: 8000 })],
+    [
+      'avatar click',
+      async () => {
+        const avatar = page.locator(avatarSelector(report)).filter({ visible: true }).nth(report.rowIndex ?? 0);
+        await avatar.click({ timeout: 5000 });
+      },
+    ],
+    [
+      'focus + Enter',
+      async (rowLoc) => {
+        await rowLoc.focus({ timeout: 5000 });
+        await page.keyboard.press('Enter');
+      },
+    ],
+    ['double click', (rowLoc) => rowLoc.dblclick({ timeout: 5000 })],
+  ];
+
+  // The way that worked last time goes first: a tenant where only the avatar opens a person would
+  // otherwise pay a failed row click (the whole wait) for every single person.
+  const winner = ways.findIndex(([name]) => name === memory.via);
+  if (winner > 0) ways.unshift(...ways.splice(winner, 1));
+  const fallbackWait = Math.min(FALLBACK_WAIT_MS, limitMs);
+
+  let found = false;
+  for (let i = 0; i < ways.length; i++) {
+    const rowLoc = await findRow(page, report, step, L);
+    if (!rowLoc) return { found, switched: false };
+    found = true;
+    const [name, run] = ways[i];
+    await run(rowLoc).catch(() => {});
+    if (await waitForFocusChange(page, before, i === 0 ? limitMs : fallbackWait, L)) {
+      memory.via = name;
+      return { found, switched: true, via: name };
+    }
+    step(`   ${name} did not switch the card to ${report.name}${i < ways.length - 1 ? '; trying the next way' : ''}`);
+
+    // Synthetic clicks may be what failed: the verified step escalates once and repeats the row click.
+    if (i === 0 && (await escalate())) {
+      const again = await findRow(page, report, step, L);
+      if (again) {
+        await run(again).catch(() => {});
+        if (await waitForFocusChange(page, before, limitMs, L)) return { found, switched: true, via: `${name} (trusted)` };
+      }
+    }
+  }
+  return { found, switched: false };
 }
 
 /**
@@ -701,7 +824,7 @@ async function findButton(page, person, step, L = LEGACY) {
   // Up to three tries (the index among same-named rows is only trusted on the first).
   if (person.openLabel) {
     for (let tryNo = 1; tryNo <= 3; tryNo++) {
-      if (!(await scrollToLabel(page, L, person.openLabel))) break;
+      if (!(await scrollToSelector(page, L, ariaSelector(person.openLabel)))) break;
       step(`   scrolled the list to ${person.name} (try ${tryNo} of 3)`);
       const revealed = await attempt();
       if (revealed) return revealed;
@@ -1234,6 +1357,7 @@ export async function crawlOrgDom({
   startOnCurrentCard,
   startupBackoffMs = STARTUP_BACKOFF_MS,
   startSettleMs = 10_000,
+  focusCeilingMs = 12_000,
   maxDepth = 1,
   maxPeople = 50,
   full = false,
@@ -1262,7 +1386,9 @@ export async function crawlOrgDom({
   let seedFocus;
   // How long it usually takes for the card to show another person on this
   // machine. Without it, every failed switch costs the whole ceiling.
-  const focusPace = adaptivePace();
+  const focusPace = adaptivePace({ ceiling: focusCeilingMs, floor: Math.min(3000, focusCeilingMs) });
+  // Which way of opening a person's card worked last (see openReport).
+  const openMemory = { via: undefined };
 
   /**
    * Where the time went.
@@ -1429,14 +1555,19 @@ export async function crawlOrgDom({
 
       let reached = true;
       for (const hop of path.slice(anchor + 1)) {
-        const button = hop.report && (await findButton(page, hop.report, step, L));
-        if (!button) {
+        if (!hop.report) {
           reached = false;
           break;
         }
         const focusBefore = await page.evaluate(FOCUS_IN_PAGE, L.focus).catch(() => null);
-        await button.click({ timeout: 8000 }).catch(() => {});
-        await waitForFocusChange(page, focusBefore, focusPace.limit(), L);
+        const hopped = await openReport(page, hop.report, {
+          step, L, before: focusBefore, limitMs: focusPace.limit(), row: hop.descends !== false, memory: openMemory,
+          escalate: () => escalateClicks(page, step),
+        });
+        if (!hopped.found) {
+          reached = false;
+          break;
+        }
         if (!(await focusIs(hop.name))) {
           reached = false;
           break;
@@ -1679,9 +1810,21 @@ export async function crawlOrgDom({
 
       step(`${descends ? 'level ' + (depth + 1) : 'details'}: opening the profile of ${report.name}`);
 
-      const button = await findButton(page, report, step, L);
-      if (!button) {
-        step(`   ${report.name}'s button vanished from the screen, skipping`);
+      const focusBefore = await page.evaluate(FOCUS_IN_PAGE, L.focus).catch(() => null);
+      let opened = { found: false, switched: false };
+      await timed('navigation', async () => {
+        const t0 = Date.now();
+        opened = await openReport(page, report, {
+          step, L, before: focusBefore, limitMs: focusPace.limit(), row: descends, memory: openMemory,
+          escalate: () => escalateClicks(page, step),
+        });
+        if (!opened.found) return;
+        recordSwitch(Date.now() - t0, opened.switched);
+        if (opened.switched) focusPace.record(Date.now() - t0);
+      });
+
+      if (!opened.found) {
+        step(`   ${report.name}'s row vanished from the screen, skipping`);
         // What the page held at that moment: a copy that exists but is hidden,
         // no copy at all, or another profile on screen (the "back" did not
         // land). Each one has a different fix, and guessing cost two rounds.
@@ -1695,7 +1838,7 @@ export async function crawlOrgDom({
               return r.width > 2 && r.height > 2;
             });
             return { all: all.length, shown: shown.length };
-          }, report.openLabel ?? '')
+          }, report.rowLabel ?? report.openLabel ?? '')
           .catch(() => null);
         const onScreen = await page.evaluate(FOCUS_IN_PAGE, L.focus).catch(() => null);
         step(
@@ -1705,20 +1848,6 @@ export async function crawlOrgDom({
         skipped++;
         continue;
       }
-
-      const focusBefore = await page.evaluate(FOCUS_IN_PAGE, L.focus).catch(() => null);
-      await timed('navigation', async () => {
-        await button.click({ timeout: 8000 }).catch(() => {});
-        const t0 = Date.now();
-        let switched = await waitForFocusChange(page, focusBefore, focusPace.limit(), L);
-        // Extension only: the verified step failed, so retry it once with trusted clicks.
-        if (!switched && (await escalateClicks(page, step))) {
-          await button.click({ timeout: 8000 }).catch(() => {});
-          switched = await waitForFocusChange(page, focusBefore, focusPace.limit(), L);
-        }
-        recordSwitch(Date.now() - t0, switched);
-        if (switched) focusPace.record(Date.now() - t0);
-      });
 
       // Switching profile usually resets the tab to "Visao geral".
       if (await ensureOrgTab(page, L)) {

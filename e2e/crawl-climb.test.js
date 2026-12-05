@@ -47,6 +47,8 @@ test('trusted mode: a leaf seed + "the top of the organization" + no limit maps 
   assert.match(log, /starting point: Braga, Helena \(found via the manager chain\)/);
   assert.match(log, /hop 3: climbing to Braga, Helena/, 'hop by hop, nearest manager each time');
   assert.equal(h.fake.stats['manager-ignored'] ?? 0, 0, 'no non-nearest manager was ever clicked');
+  assert.equal(h.fake.stats['button-chat'] ?? 0, 0, 'the inner "View profile" button (it opens the chat) was never clicked');
+  assert.ok((h.fake.stats['view-trusted'] ?? 0) >= PEOPLE.length - 1, 'reports were opened by trusted row clicks');
   assert.doesNotMatch(log, /climb failed/);
   assert.ok(!(await events(app)).some((e) => e.type === 'warning'), 'no zero-reports warning: the crawl did not start at the leaf');
 
@@ -198,6 +200,7 @@ test('trusted mode, virtualized reports: a start card with 13 reports, 4 rows in
   assert.equal(final.visited, WIDE_PEOPLE.length, 'the start card plus all 13');
   const log = await logOf(app);
   assert.match(log, /direct reports list scrolls: 13 found of 13 declared/);
+  assert.equal(h.fake.stats['button-chat'] ?? 0, 0, 'rows, never the chat button');
   assert.doesNotMatch(log, /could not be opened/);
 
   const graph = await readOrg(app);
@@ -207,6 +210,25 @@ test('trusted mode, virtualized reports: a start card with 13 reports, 4 rows in
     assert.equal(node.phone, person.phone, `${person.email} phone`);
     assert.equal(node.jobTitle, person.title, `${person.email} job title`);
   }
+});
+
+test('trusted mode: only the avatar opens a person (the row click is ignored): every report is still opened, never via the button', { timeout: 420_000 }, async () => {
+  copy = trustedCopy();
+  h = await launch({
+    extensionDir: copy,
+    grantDebugger: true,
+    teams: { trustedCardOnly: true, managersTrustedOnly: true, nearestManagerOnly: true, realCardLayout: true, rowOpenVia: 'avatar' },
+  });
+  const { app } = await openTabs(h);
+  await createCompany(app, 'Climb Avatar');
+  await startCrawl(app, LEAF, { startFrom: 'top', depth: 'unlimited' });
+
+  const final = await waitFinal(app, 400_000);
+  assert.equal(final.type, 'done', JSON.stringify(final));
+  assert.equal(final.skipped, 0);
+  assert.equal(final.visited, PEOPLE.length, 'Opened == everybody');
+  assert.equal(h.fake.stats['button-chat'] ?? 0, 0, 'never the chat button');
+  assertFieldCoverage(await readOrg(app));
 });
 
 test('harness: two fresh companies in one session, the seed filled each time', { timeout: 420_000 }, async () => {

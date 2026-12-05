@@ -149,9 +149,27 @@ export const readOrgPanel = (arg) => {
         )
       : [];
 
+    // The ROW of this person, found by who they are (the avatar's own label inside the innermost
+    // list item), not by the label of the inner "View profile" button: that label matches twice per
+    // person, and clicking that button opens the CHAT on the real tenant, not the profile card.
+    // rowIndex counts among the visible rows of the same section that carry the same avatar label.
+    const rowLabel = marker.getAttribute('aria-label');
+    const ownRow = marker.closest('li');
+    const sectionOfRow = root.closest('section[aria-label]');
+    const rows = sectionOfRow
+      ? Array.from(sectionOfRow.querySelectorAll('li')).filter(
+          (li) =>
+            isVisible(li) &&
+            !li.querySelector('li') &&
+            li.querySelector('[role="img"][aria-label]')?.getAttribute('aria-label') === rowLabel,
+        )
+      : [];
+
     return {
       person: {
         name,
+        rowLabel: ownRow ? rowLabel : undefined,
+        rowIndex: Math.max(0, rows.indexOf(ownRow)),
         jobTitle: jobTitle && jobTitle !== name ? jobTitle : undefined,
         photo,
         openSelector: open ? norm(open.getAttribute('aria-label')) : undefined,

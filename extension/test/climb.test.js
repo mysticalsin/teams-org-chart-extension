@@ -151,6 +151,9 @@ async function withTeams(options, run) {
   // a card that was already opened.
   for (let i = 0; i < 200 && !w.document.querySelector('[data-tid="app-bar"]'); i++) await new Promise((r) => setTimeout(r, 5));
   await new Promise((r) => setTimeout(r, 30));
+  // Click telemetry, like the e2e harness's exposed __fx.
+  const stats = {};
+  w.__fx = (kind) => { stats[kind] = (stats[kind] ?? 0) + 1; };
   const saved = {};
   for (const k of GLOBALS) {
     saved[k] = Object.getOwnPropertyDescriptor(globalThis, k);
@@ -173,7 +176,7 @@ async function withTeams(options, run) {
     };
     const store = createStore({ area: makeArea() });
     bindStore(store, 'acme');
-    return await run(page, store);
+    return await run(page, store, stats);
   } finally {
     for (const k of GLOBALS) {
       if (saved[k]) Object.defineProperty(globalThis, k, saved[k]);
@@ -598,3 +601,73 @@ test('virtualized list: deeper levels too (a manager under the start card has th
     assert.equal(Object.values(graph.people).filter((p) => p.crawledAt && p.email).length, 14);
   });
 });
+
+
+/* --- a direct report is opened by its ROW; the inner "View profile" button goes to the chat --- */
+
+test('rows, not buttons: every report of the 13 is opened by its row and the "View profile" button is never clicked', { timeout: 60000 }, async () => {
+  const { crawlOrgDom } = await import('../core/crawlDom.js');
+  await withTeams({ org: 'wide', realCardLayout: true }, async (page, _store, stats) => {
+    const graph = { people: {} };
+    const steps = [];
+    const summary = await crawlOrgDom({
+      page, config: CONFIG, graph, seedEmail: HELENA, ownEmails: [ME_ADDRESS], maxDepth: 1, maxPeople: 50, full: true,
+      onProgress: (e) => e.type === 'step' && steps.push(e.message),
+    });
+    assert.equal(summary.error, undefined);
+    assert.equal(summary.skipped, 0);
+    assert.equal(summary.visited, 14);
+    assert.equal(stats['button-chat'] ?? 0, 0, 'the inner button was never clicked (it opens the chat)');
+    assert.ok(stats['view-synthetic'] >= 13, `rows were clicked (${stats['view-synthetic']})`);
+    const opened = Object.values(graph.people).filter((p) => p.crawledAt);
+    assert.equal(opened.length, 14, 'Opened == the people with reports plus the reports');
+    for (const person of WIDE_PEOPLE) {
+      const node = opened.find((p) => p.email === person.email);
+      assert.ok(node, `${person.email} opened`);
+      assert.equal(node.phone, person.phone);
+    }
+    assert.ok(!steps.some((s) => /did not switch the card/.test(s)), 'the row click worked first time');
+  });
+});
+
+test('guard: clicking the inner "View profile" BUTTON (the old path) does NOT open the profile; it leaves the Organization tab for the chat', { timeout: 60000 }, async () => {
+  await withTeams({ realCardLayout: true }, async (page, _store, stats) => {
+    await climb(page, 'top'); // the card is on the CTO, whose reports have rows with a button each
+    const before = await page.evaluate((arg) => {
+      const section = [...document.querySelectorAll('section[aria-label]')].find((x) => /focus/i.test(x.getAttribute('aria-label')));
+      return section.querySelector('[role="img"]').getAttribute('aria-label');
+    }, null);
+    const button = page.locator('section[aria-label] li button[aria-label="View profile of Nunes, Rafael"]').first();
+    await button.click({ timeout: 3000 });
+    await page.waitForTimeout(300);
+    const after = await page.evaluate(() => ({
+      tabs: [...document.querySelectorAll('[role="tab"]')].map((t) => t.textContent),
+      focus: [...document.querySelectorAll('section[aria-label]')].find((x) => /focus/i.test(x.getAttribute('aria-label')))?.querySelector('[role="img"]')?.getAttribute('aria-label') ?? null,
+    }));
+    assert.equal(stats['button-chat'], 1);
+    assert.deepEqual(after.tabs, ['Chat', 'Shared', 'Notes', 'Storyline'], 'the Organization tab is gone');
+    assert.equal(after.focus, null, 'no person in focus: the profile did not open');
+    assert.equal(before, 'Braga, Helena');
+  });
+});
+
+for (const via of ['avatar', 'enter', 'dblclick']) {
+  test(`fallback order: when only the ${via} opens a person, the crawl still opens everybody and learns it`, { timeout: 60000 }, async () => {
+    const { crawlOrgDom } = await import('../core/crawlDom.js');
+    await withTeams({ realCardLayout: true, rowOpenVia: via }, async (page, _store, stats) => {
+      const graph = { people: {} };
+      const steps = [];
+      const summary = await crawlOrgDom({
+        page, config: CONFIG, graph, seedEmail: HELENA, ownEmails: [ME_ADDRESS], maxDepth: 1, maxPeople: 50, full: true,
+        focusCeilingMs: 600, onProgress: (e) => e.type === 'step' && steps.push(e.message),
+      });
+      assert.equal(summary.error, undefined);
+      assert.equal(summary.skipped, 0);
+      assert.equal(stats['button-chat'] ?? 0, 0, 'never the button');
+      assertOpened(graph, 'Braga, Helena', ['Nunes, Rafael', 'Duarte, Camila']);
+      // Only the first person pays for the ways that do not work: the winner goes first afterwards.
+      const misses = steps.filter((s) => /^   row click did not switch/.test(s)).length;
+      assert.equal(misses, 1, `row click failed ${misses} times: ${steps.filter((s) => /did not switch/.test(s)).join(' | ')}`);
+    });
+  });
+}

@@ -273,6 +273,30 @@ export function createPage(tabId, { chromeApi = globalThis.chrome, log = () => {
         });
       },
 
+      /** Two quick clicks (the row of a person that opens on a double click). Trusted: real CDP clickCount 1 then 2. */
+      async dblclick(opts) {
+        await act('dblclick', opts, async () => {
+          if (mode !== 'trusted') return run('dblclick', chain);
+          const p = await trustedPoint();
+          if (!p.found || !p.visible) return p;
+          await cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x: p.x, y: p.y });
+          for (const clickCount of [1, 2]) {
+            await cdp('Input.dispatchMouseEvent', { type: 'mousePressed', x: p.x, y: p.y, button: 'left', buttons: 1, clickCount });
+            try {
+              await cdp('Input.dispatchMouseEvent', { type: 'mouseReleased', x: p.x, y: p.y, button: 'left', buttons: 0, clickCount });
+            } catch (err) {
+              throw Object.assign(new Error(`double click interrupted after mousePressed: ${err?.message ?? err}`), { fatal: true });
+            }
+          }
+          return p;
+        });
+      },
+
+      /** Gives the element keyboard focus (the next key press goes to it). */
+      async focus(opts) {
+        await poll('locator.focus', waitingFor, opts, async () => ({ done: (await run('focus', chain)).found }));
+      },
+
       async hover(opts) {
         await act('hover', opts, async () => {
           if (mode !== 'trusted') return run('hover', chain);
