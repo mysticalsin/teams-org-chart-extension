@@ -50,8 +50,6 @@ For a rollout to a whole team, IT can install it silently.
 
 **The "debugger" question and the yellow bar.** Chrome may ask whether the extension can "debug" the Teams tab. This is optional. If you say **Yes**, Chrome shows a yellow bar ("Teams Org Chart started debugging this browser") during the run, and the clicks are more reliable. If you say **No**, it still works with plain clicks. The yellow bar goes away when the run ends. Do not close it by hand during a run.
 
-**Parallel tabs (when the option is available).** Several small Teams windows open and work at the same time to go faster. They must stay **uncovered**: do not put other windows on top of them and do not minimise them, or Chrome slows them down and the run breaks. They close by themselves at the end.
-
 **Export.** Use **Export CSV** or **Export JSON** under the results. The files land in your Downloads folder.
 
 ## Troubleshooting

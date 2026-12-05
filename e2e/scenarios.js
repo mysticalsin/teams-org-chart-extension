@@ -1,12 +1,12 @@
 /** Assertions shared by the DOM-mode and trusted-mode runs. */
 import assert from 'node:assert/strict';
-import { PEERS, PEOPLE, ME, SEED, displayName } from './teams-fixture/index.js';
+import { PEERS, PEOPLE as DEFAULT_PEOPLE, ME, SEED, displayName } from './teams-fixture/index.js';
 import { CSV_COLUMNS, parseCsv } from './helpers.js';
 
 const values = (graph) => Object.values(graph.people);
 const byEmail = (graph, email) => values(graph).filter((p) => p.email === email);
 
-export function assertWholeOrg(graph) {
+export function assertWholeOrg(graph, PEOPLE = DEFAULT_PEOPLE) {
   // Every fixture person, found by e-mail, exactly once.
   for (const person of PEOPLE) {
     const found = byEmail(graph, person.email);
@@ -39,7 +39,7 @@ export function assertWholeOrg(graph) {
   assert.equal(graph.seed, SEED);
 }
 
-export function assertCsv(buffer, graph) {
+export function assertCsv(buffer, graph, PEOPLE = DEFAULT_PEOPLE) {
   assert.deepEqual([...buffer.subarray(0, 3)], [0xef, 0xbb, 0xbf], 'CSV starts with a UTF-8 BOM');
   const rows = parseCsv(buffer).filter((r) => r.length > 1 || r[0] !== '');
   assert.deepEqual(rows[0], CSV_COLUMNS, 'header columns per the README CSV format');

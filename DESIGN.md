@@ -158,7 +158,19 @@ v0.3.1: everything runs inside the user's own session and stays in local storage
 4. Manual smoke on the real tenant (Tony): load unpacked, crawl depth 1 from himself, check
    the diagnostics. Only this step can confirm the English labels and the host.
 
-## 10. v1.1: parallel tabs (approved 2026-12-04, builds after v1 passes its gates)
+## 10. v1.1: parallel tabs (PARKED 2026-12-05, not shipped)
+
+> **Decision: parked on branch `feat/parallel-tabs` (e136da0), not merged.** Built, then
+> measured on the fake Teams with realistic latencies (2000 ms page load, 600 ms card switch,
+> 30 people): 3 tabs lost 12 branches and collected 25/30 people in 134 s, and the
+> scheduler's own cost model predicts at best about 1.0x the single-tab crawl. Cause: every
+> parallel task starts with a Teams page load (the most expensive operation per v0.3.1's
+> measurements), while the single-tab crawl moves by card clicks. The expected 2.5 to 3x
+> rested on an assumption the measurement disproved. Shipping it would add risk on a real
+> tenant (several tabs of one account, Conditional Access) for no gain. The real speed lever
+> remains Microsoft Graph (`User.Read.All`, admin consent). Kept from that work on the main
+> line: the offline e2e harness (no real DNS; extension-opened windows routed to the fake)
+> and the realistic-latency fake Teams. The original plan follows, for the record.
 
 Goal: about 3× faster wall-clock with 3 to 4 Teams tabs crawling at once. No cloud, no admin consent.
 
