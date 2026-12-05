@@ -77,3 +77,85 @@ test('hash is stable and hides the value', () => {
   assert.equal(hash(null), 'none');
   assert.ok(!hash('Jane').includes('Jane'));
 });
+
+/* --- card field map helpers (scripts/live-discover-fields.mjs) ------------------------------- */
+import {
+  classifyValue, fieldLabel, pathPattern, processEntries, diffTab, renderSummary, assertNoPhone, assertOutputsClean,
+} from '../scripts/lib/redact.js';
+
+test('classifyValue returns types, never values', () => {
+  assert.equal(classifyValue('jane.doe@corp.com'), 'email');
+  assert.equal(classifyValue('mailto:jane@corp.com'), 'email');
+  assert.equal(classifyValue('tel:+5511999999999'), 'phone');
+  assert.equal(classifyValue('+55 (11) 99999-9999'), 'phone');
+  assert.equal(classifyValue('https://maps.example.com/x'), 'url');
+  assert.equal(classifyValue('2020-03-15'), 'date');
+  assert.equal(classifyValue('15 March 2020'), 'date');
+  assert.equal(classifyValue('09:30'), 'time');
+  assert.equal(classifyValue('Jane Doe'), 'name-like');
+  assert.equal(classifyValue('Rua das Flores 12, floor three'), 'text(30 chars)');
+  assert.equal(classifyValue(''), 'none');
+  assert.equal(classifyValue('lead of Doe team', ['Doe']), 'name-like');
+});
+
+test('fieldLabel passes UI labels and masks names, long and value-shaped labels', () => {
+  assert.equal(fieldLabel('Work phone:'), 'Work phone');
+  assert.equal(fieldLabel('Business Phone'), 'Business Phone');
+  assert.equal(fieldLabel('Jane Doe'), '«name-like»');
+  assert.equal(fieldLabel('Contact Jane', ['Jane']), '«name-like»');
+  assert.equal(fieldLabel('x'.repeat(41)), '«long»');
+  assert.equal(fieldLabel('jane@corp.com'), '«masked»');
+  assert.equal(fieldLabel('+55 11 99999 9999'), '«masked»');
+});
+
+test('pathPattern keeps tag, role and masked data-tid, at most 6 nodes', () => {
+  const chain = Array.from({ length: 8 }, (_, i) => ({ t: 'DIV', r: i === 7 ? 'tabpanel' : null, d: i === 6 ? `8:orgid:${GUID}` : null }));
+  const p = pathPattern(chain);
+  assert.equal(p.split(' > ').length, 6);
+  assert.ok(p.endsWith('div[tabpanel]') && p.includes('{«id»}') && !p.includes(GUID));
+});
+
+const RAW = [
+  { source: 'link', label: 'Email Jane', value: '', href: 'mailto:jane.doe@corp.com', loc: 'href+text', path: [{ t: 'A' }], vis: null, where: 'dialog' },
+  { source: 'dt/dd', label: 'Work phone', value: '+55 11 99999-9999', href: '', loc: 'text', path: [{ t: 'DD' }], vis: 'sr-only', where: 'pane' },
+  { source: 'dt/dd', label: 'Work phone', value: '+55 11 99999-9999', href: '', loc: 'text', path: [{ t: 'DD' }], vis: 'sr-only', where: 'pane' },
+  { source: 'button', label: 'Call Jane', value: '', href: '', loc: 'aria', path: [{ t: 'BUTTON' }], vis: null, where: 'dialog' },
+  { source: 'row', label: 'Office', value: 'Montreal tower, floor 4', href: '', loc: 'text', path: [{ t: 'DIV' }], vis: null, where: 'dialog' },
+];
+
+test('processEntries dedupes, counts distinct values and leaks no value', () => {
+  const r = processEntries(RAW, ['Jane']);
+  assert.equal(r.entries.length, 4);
+  assert.deepEqual(r.distinct, { email: 1, phone: 1 });
+  assert.equal(r.actions.phone, 1);
+  assert.equal(r.entries[0].scheme, 'mailto:');
+  assert.equal(r.entries[0].label, '«name-like»');
+  assert.equal(r.entries[1].visible, 'sr-only');
+  assert.deepEqual(r.learnedNames, ['Jane']);
+  const text = JSON.stringify({ ...r, learnedNames: undefined });
+  assert.ok(!text.includes('jane.doe') && !text.includes('99999') && !text.includes('Montreal'));
+  assert.doesNotThrow(() => assertOutputsClean({ r: text }, ['Jane'], 'seed.person@corp.com'));
+});
+
+test('diffTab and renderSummary say what the card shows versus what the reader found', () => {
+  const p = processEntries(RAW, ['Jane']);
+  const tab = { tab: 'Contact', entries: p.entries, card: p.distinct, actions: p.actions, reader: { emails: 0, phones: 0, fields: [{ label: 'Office', type: 'text(3 chars)' }] } };
+  tab.diff = diffTab(tab);
+  assert.ok(tab.diff.includes('card shows phone (text) in tab Contact; reader found 0 phones'));
+  assert.ok(tab.diff.some((d) => d.startsWith('card shows email (mailto:)') && d.endsWith('reader found 0 emails')));
+  assert.ok(tab.diff.some((d) => d.includes('labels on the card not in reader fields') && d.includes('Work phone')));
+  const md = renderSummary({
+    meta: { startedAt: '2026-12-05T00:00:00.000Z' },
+    steps: [{ tag: 'open-card', ok: true }],
+    people: [{ id: 'P1', role: 'seed', focusHash: 'abcd1234', tabs: [{ ...tab, selected: true, expanders: 1, scope: 'dialog', tids: ['contact-card'], reader: { ...tab.reader, scope: 'card' } }] }],
+  });
+  assert.ok(md.includes('## P1 (seed)') && md.includes('| Work phone | phone |'));
+  assert.doesNotThrow(() => assertOutputsClean({ md }, ['Jane'], 'seed.person@corp.com'));
+});
+
+test('assertNoPhone and assertOutputsClean refuse dirty output', () => {
+  assert.doesNotThrow(() => assertNoPhone('run 2026-12-05 hash 12345678 ms 345000'));
+  assert.throws(() => assertNoPhone('call +55 11 99999-9999'), /phone/);
+  assert.throws(() => assertOutputsClean({ a: 'x seed.person' }, [], 'seed.person@corp.com'), /name/);
+  assert.throws(() => assertOutputsClean({ a: 'mail x@y.com' }, [], 'z@z.com'), /email/);
+});
