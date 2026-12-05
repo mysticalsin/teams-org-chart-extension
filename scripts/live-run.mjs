@@ -16,14 +16,7 @@
  * output can be pasted anywhere. The window stays open afterwards to look at the
  * org chart; closing it ends the script.
  */
-import { mkdirSync, readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
-
-const ROOT = resolve(new URL('..', import.meta.url).pathname);
-process.env.TOC_E2E_EXTENSION_DIR ??= resolve(ROOT, 'dist/teams-org-chart-extension-v0.4.0');
-const { chromium } = await import('playwright');
-const { chromiumPath, trustedCopy, createCompany, startCrawl, waitFinal, events, readOrg, TEAMS_URL } =
-  await import('../e2e/helpers.js');
+import { openLive, collectEvents } from './lib/live-browser.mjs';
 
 const argv = process.argv.slice(2);
 const flag = (name) => {
@@ -41,59 +34,20 @@ if (!seed?.includes('@') || !['0', '1', '2', '3', 'top'].includes(startFrom) || 
   process.exit(2);
 }
 
-/**
- * "Teams is ready": any of the config's loginSignals, plus the app bar by a loose match
- * (the real tenant's data-tid is not exactly "app-bar"). Read from selectors.json, so
- * a calibration there is picked up here too.
- */
-const config = JSON.parse(readFileSync(resolve(process.env.TOC_E2E_EXTENSION_DIR, 'config/selectors.json'), 'utf8'));
-const READY_SELECTOR = [...(config.loginSignals ?? []), '[data-tid*="app-bar" i]'].join(', ');
-
 const say = (m) => console.log(`[live ${new Date().toTimeString().slice(0, 8)}] ${m}`);
-const profile = resolve(ROOT, '.session/live-profile');
-mkdirSync(profile, { recursive: true });
-
-// "debugger" granted at install, so the hybrid driver can escalate without a prompt.
-const ext = trustedCopy();
-const context = await chromium.launchPersistentContext(profile, {
-  executablePath: chromiumPath(),
-  headless: false,
-  viewport: null,
-  args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`, '--no-sandbox'],
-});
-await context.addInitScript(() => {
-  if (location.protocol === 'chrome-extension:') chrome.permissions.request = async () => true;
-});
-
-let worker = context.serviceWorkers()[0];
-worker ??= await context.waitForEvent('serviceworker', { timeout: 20_000 });
-const appUrl = `chrome-extension://${new URL(worker.url()).host}/app.html`;
-
-const app = await context.newPage();
-await app.goto(appUrl);
-const teams = await context.newPage();
-await teams.goto(TEAMS_URL);
-
-say('Teams is open in the Chromium window. Sign in there if asked (your own account, MFA as usual).');
-const signedIn = Date.now();
-for (;;) {
-  const ok = await teams.locator(READY_SELECTOR).first()
-    .isVisible().catch(() => false);
-  if (ok) break;
-  if (Date.now() - signedIn > 15 * 60_000) {
-    say('No Teams sign-in after 15 minutes: stopping.');
-    await context.close();
-    process.exit(1);
-  }
-  await new Promise((r) => setTimeout(r, 5000));
+let live;
+try {
+  live = await openLive({ say });
+} catch (error) {
+  say(`${String(error.message).split('\n')[0]}: stopping.`);
+  process.exit(1);
 }
-say(`Signed in to Teams (${Math.round((Date.now() - signedIn) / 1000)}s). Starting the crawl.`);
+const { context, app, helpers } = live;
+const { createCompany, startCrawl, waitFinal, events, readOrg } = helpers;
+say('Starting the crawl.');
 
 await app.bringToFront();
-await app.evaluate(() => {
-  window.__events = [];
-  new EventSource('/api/progress').onmessage = (e) => window.__events.push(JSON.parse(e.data));
-});
+await collectEvents(app);
 const company = `Live ${new Date().toISOString().slice(0, 16).replace('T', ' ')}`;
 await createCompany(app, company);
 await startCrawl(app, seed, { depth, startFrom, full: true });
