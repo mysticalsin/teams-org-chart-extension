@@ -1,0 +1,71 @@
+# Install Teams Org Chart
+
+This is a Chrome extension. It maps a company's org chart from Teams on the web, using your own signed-in Teams session. Pick the route that fits your situation. Most colleagues use Route A.
+
+You need: Google Chrome (or Edge) and a Teams web login (teams.microsoft.com or teams.cloud.microsoft).
+
+## Route A: Pilot, "Load unpacked" (works today, no store)
+
+1. Unzip `teams-org-chart-extension-v<version>.zip` you were sent. You get a folder with `manifest.json` inside it. Put the folder somewhere permanent (for example Documents). Chrome reads it from there every time, so do not delete it.
+2. In Chrome, open `chrome://extensions`.
+3. Turn on **Developer mode** (top right).
+4. Click **Load unpacked** and pick the unzipped folder (the one that directly contains `manifest.json`).
+5. Click the puzzle-piece icon in the Chrome toolbar and **pin** Teams Org Chart.
+6. Open Teams on the web (teams.microsoft.com or teams.cloud.microsoft) and sign in.
+7. Click the extension icon. The side panel opens on the right.
+
+**Updating:** you will get a new zip. Unzip it, replace the contents of the same folder, then go to `chrome://extensions` and click the round **reload** arrow on the extension. Your companies and data stay.
+
+**Developer mode is greyed out or missing?** Your company's Chrome is managed and the IT policy blocks it (the policies are `DeveloperToolsAvailability` and `ExtensionInstallBlocklist`). Do not look for a workaround. Use Route B or C, or ask IT.
+
+## Route B: Chrome Web Store, unlisted (one link, automatic updates)
+
+What you get: colleagues click one link, press "Add to Chrome", and Chrome keeps the extension up to date by itself. Unlisted means it does not show up in store search, only people with the link find it.
+
+What Tony has to do (publishing is a decision for Tony and IT, not something this repo does by itself):
+
+1. Open a Chrome Web Store developer account (a one-time registration fee applies).
+2. Upload `dist/teams-org-chart-extension-v<version>.zip` (made with `npm run package`).
+3. Fill in the listing from `STORE-LISTING.md` and set visibility to **Unlisted**.
+4. Give the link to `PRIVACY.md` (published at a public web address) as the privacy policy.
+5. Submit for review.
+
+Review takes days, sometimes longer. Reviewers look hard at the optional `debugger` permission, so expect questions (answers are prepared in `STORE-LISTING.md`). Every update goes through review again.
+
+## Route C: IT force-install (Intune or Group Policy)
+
+For a rollout to a whole team, IT can install it silently.
+
+- **Preferred:** publish on the Web Store (Route B), then set the Chrome policy `ExtensionInstallForcelist` to `<extension id>;https://clients2.google.com/service/update2/crx`. Chrome installs and updates it on every managed machine. Intune and GPO both can set this policy.
+- **Self-hosted (outline only):** IT signs a CRX, hosts it and an `update.xml` on an internal web server, and sets `ExtensionInstallForcelist` to `<extension id>;https://<internal host>/update.xml`. Also allow the host in `ExtensionInstallSources` if needed. This takes more upkeep, so use it only if the Web Store is not allowed.
+
+## First run
+
+1. Click the extension icon in a Teams tab. The side panel opens.
+2. **Create the company** (for example the client's name). A company is only a folder for the data, so two clients do not mix. It uses whatever Teams account Chrome is signed in to. To keep two clients' logins fully apart, use two Chrome profiles.
+3. In **Seed**, type the e-mail address of the person to start from (usually yourself). It must be an e-mail address, not a name.
+4. Leave the depth on **1** for the first run. It is quick and shows that everything works.
+5. Click **Generate org chart**. Watch the progress. Stop is always there.
+6. When it looks right, run again with more depth.
+
+**The "debugger" question and the yellow bar.** Chrome may ask whether the extension can "debug" the Teams tab. This is optional. If you say **Yes**, Chrome shows a yellow bar ("Teams Org Chart started debugging this browser") during the run, and the clicks are more reliable. If you say **No**, it still works with plain clicks. The yellow bar goes away when the run ends. Do not close it by hand during a run.
+
+**Parallel tabs (when the option is available).** Several small Teams windows open and work at the same time to go faster. They must stay **uncovered**: do not put other windows on top of them and do not minimise them, or Chrome slows them down and the run breaks. They close by themselves at the end.
+
+**Export.** Use **Export CSV** or **Export JSON** under the results. The files land in your Downloads folder.
+
+## Troubleshooting
+
+- **Teams is not in English.** Teams on the web shows the language of your account. The English wording is not yet confirmed on every tenant. If the profile card or the tabs are not found, tell Tony which language you use. The fix is a small override of the button labels in `config/selectors.json`, which can be saved per company.
+- **"The profile card did not open."** Teams was slow or the labels differ. Check you are on the Teams web app (not the desktop app), signed in, and that the seed e-mail is correct. Try again with depth 1.
+- **"A crawl is already running" (the lock).** Only one run at a time. If you closed the panel mid-run, wait about 30 seconds: the lock expires by itself. Or open the panel and press **Stop**.
+- **Nothing happens when I click the icon.** Open a Teams tab first, then click the icon.
+- **Where is my data?** Inside Chrome only, in the extension's local storage, one area per company. **Delete company** erases that company's data. **Removing the extension erases everything.** Nothing is sent to any server. See `PRIVACY.md`.
+
+## Rules for the data (please read)
+
+This tool collects **colleagues' personal data**: names, e-mails, phone numbers, job titles and photos.
+
+- Do not share exports (CSV or JSON) outside the people who need them, and never post them in open chats or folders.
+- Before you run it at scale ("No limit") or on a **client's tenant**, agree it with IT, Security and Privacy (GDPR and the client's terms). Conditional Access can flag automation.
+- Microsoft Graph (`User.Read.All`) is the proper production path. This tool proves the value and supports that request.

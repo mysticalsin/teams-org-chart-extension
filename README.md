@@ -1,0 +1,33 @@
+# Teams Org Chart (Chrome extension)
+
+A Chrome extension that maps a company's org chart from Teams on the web. It runs in the side panel, uses your own signed-in Teams session, keeps all data in the browser and exports CSV or JSON.
+
+This is the extension port of the v0.3.1 desktop tool. The `legacy/` folder is that v0.3.1 code, kept unchanged as the reference.
+
+## Quick start
+
+For colleagues: follow `INSTALL.md`, Route A (unzip, `chrome://extensions`, Developer mode, Load unpacked).
+
+## Developer commands
+
+```
+npm install            # once
+npm test               # legacy tests, extension unit tests, packaging tests
+npm run test:e2e       # Playwright E2E on a fake Teams
+npm run package        # builds dist/teams-org-chart-extension-v<version>.zip and the unzipped folder
+```
+
+- `test:e2e` needs Playwright's Chromium and must run outside a sandbox (it opens a real browser).
+- `npm run package` uses an inclusion list and refuses anything that looks like personal data (org.json, CSV files, data/, .session/, logs) or a symlink. It also checks the manifest, the icons, every import and that app.html has no inline scripts.
+- `PRIVACY.md` and `STORE-LISTING.md` are for publishing; `INSTALL.md` is for colleagues.
+
+## Architecture
+
+See `DESIGN.md`: the page-driver port, the in-process router, storage and companies, the manifest and the verification gates.
+
+## Limitations
+
+- The English labels in Teams have not been verified on a live tenant yet. The `teams.cloud.microsoft` deep link is also unverified.
+- The seed must be an e-mail address. Searching by name is not supported.
+- Microsoft Graph is the production path. This tool proves the value and supports that request.
+- It collects colleagues' personal data: agree its use with IT, Security and Privacy before running it at scale or on a client tenant.
