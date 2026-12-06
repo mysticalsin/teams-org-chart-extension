@@ -172,7 +172,7 @@ test('the header uses the English column names, in the contract\'s order', () =>
   assert.deepEqual(
     COLUMNS.map(([name]) => name),
     [
-      'name', 'email', 'key', 'job_title', 'phone', 'phone_type', 'department', 'office',
+      'name', 'email', 'key', 'job_title', 'phone', 'phone_type', 'department', 'office', 'company',
       'manager_name', 'manager_email', 'manager_key', 'direct_reports', 'total_below',
       'levels_to_top', 'top_leader', 'manager_span', 'profile_opened', 'duplicate_name',
       'crawl_level', 'collected_at', 'error', 'extra_fields',

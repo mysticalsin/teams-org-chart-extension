@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { readZip } from '../../scripts/zip.js';
 import { createRouter, parseBody, LOCK_KEY, LOCK_STALE_MS } from '../router.js';
 import { createStore } from '../core/store.js';
 import { makeChrome, graphWith } from './fakes.js';
@@ -208,6 +209,47 @@ test('GET /api/csv: 409 when empty; otherwise ; separated with BOM and a per-com
   assert.equal(res.headers['Content-Disposition'], 'attachment; filename="org-chart-acme.csv"');
   assert.ok(res.body.startsWith('﻿name;email;key;'));
   assert.match(res.body, /\r\nAna;a@x\.com;a@x\.com;/);
+});
+
+test('GET /api/cheatsheet and /api/xlsx: 409 when empty, otherwise the organigram and the workbook', async () => {
+  const env = setup();
+  await withCompany(env);
+  assert.equal((await get(env.router, '/api/cheatsheet')).status, 409);
+  assert.equal((await get(env.router, '/api/xlsx')).status, 409);
+
+  env.store.saveGraph('acme', {
+    people: {
+      'a@x.com': {
+        key: 'a@x.com', displayName: 'Ana Test', email: 'a@x.com', phone: '+55 11 5550-0101',
+        officeLocation: 'Sao Paulo', jobTitle: 'Lead', department: 'Platform', company: 'Contoso',
+        directReports: [],
+      },
+    },
+  });
+  await env.store.flush();
+
+  const html = await get(env.router, '/api/cheatsheet');
+  assert.equal(html.status, 200);
+  assert.match(html.headers['Content-Type'], /^text\/html/);
+  assert.match(html.body, /Ana Test/);
+  assert.match(html.body, /a@x\.com/);
+  assert.match(html.body, /\+55 11 5550-0101/);
+  assert.match(html.body, /Sao Paulo/);
+  assert.doesNotMatch(html.body, /l['’]or[eé]al/i);
+
+  const book = await get(env.router, '/api/xlsx');
+  assert.equal(book.status, 200);
+  assert.equal(book.headers['X-Body-Encoding'], 'base64');
+  const bytes = Buffer.from(book.body, 'base64');
+  assert.equal(bytes[0], 0x50);
+  assert.equal(bytes[1], 0x4b);
+  const files = readZip(bytes);
+  const sheet = files.find((entry) => entry.name === 'xl/worksheets/sheet1.xml').content.toString('utf8');
+  assert.match(sheet, /Ana Test/);
+  assert.match(sheet, /a@x\.com/);
+  assert.match(sheet, /Sao Paulo/);
+  const links = files.find((entry) => entry.name === 'xl/worksheets/sheet2.xml').content.toString('utf8');
+  assert.match(links, /relationship_type|direct_manager|person_email/);
 });
 
 test('unknown routes: 404 { error: "unknown route" }', async () => {

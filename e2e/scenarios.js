@@ -14,7 +14,11 @@ export function assertWholeOrg(graph, PEOPLE = DEFAULT_PEOPLE) {
     assert.equal(found[0].displayName, displayName(person));
     assert.equal(found[0].department, person.dept, `${person.email} department`);
     assert.equal(found[0].phone, person.phone, `${person.email} phone`);
+    assert.equal(found[0].officeLocation, person.office, `${person.email} location`);
+    assert.equal(found[0].company, person.company, `${person.email} company`);
     assert.equal(found[0].jobTitle, person.title, `${person.email} job title`);
+    const extras = Object.values(found[0].campos ?? {});
+    assert.ok(extras.includes(person.mobile), `${person.email} mobile stays on the profile`);
   }
   assert.equal(values(graph).length, PEOPLE.length, 'no extra people (peers and the logged-in user stay out)');
   for (const other of [...PEERS, { email: ME }]) assert.equal(byEmail(graph, other.email).length, 0);
@@ -49,6 +53,15 @@ export function assertCsv(buffer, graph, PEOPLE = DEFAULT_PEOPLE) {
     rows.slice(1).map((r) => r[email]).sort(),
     PEOPLE.map((p) => p.email).sort(),
   );
+  const office = CSV_COLUMNS.indexOf('office');
+  const company = CSV_COLUMNS.indexOf('company');
+  const extra = CSV_COLUMNS.indexOf('extra_fields');
+  for (const person of PEOPLE) {
+    const row = rows.find((r) => r[email] === person.email);
+    assert.equal(row[office], person.office, `${person.email} location column`);
+    assert.equal(row[company], person.company, `${person.email} company column`);
+    assert.ok(row[extra].includes(person.mobile), `${person.email} extra phone`);
+  }
 }
 
 /**
@@ -63,7 +76,7 @@ export function assertFieldCoverage(graph, PEOPLE = DEFAULT_PEOPLE) {
     assert.equal(node.phone, person.phone, `${person.email} phone`);
     assert.equal(node.phoneLabel, 'Mobile', `${person.email} phone type`);
     assert.equal(node.jobTitle, person.title, `${person.email} job title`);
-    assert.equal(node.campos?.Company, 'Contoso', `${person.email} company`);
+    assert.equal(node.company, 'Contoso', `${person.email} company`);
     assert.equal(node.campos?.['Current time'], '11:42 AM', `${person.email} local time`);
     const boss = PEOPLE.find((q) => q.email === person.manager);
     assert.equal(node.campos?.Manager, boss ? displayName(boss) : undefined, `${person.email} manager as shown`);

@@ -133,13 +133,16 @@
 
   <div class="toolbar">
     <div class="views" role="group" aria-label="View mode">
-      <button type="button" id="v-graph" class="active">Graph</button>
+      <button type="button" id="v-organigram" class="active">Organigram</button>
+      <button type="button" id="v-graph">Graph</button>
       <button type="button" id="v-tree">Tree</button>
       <button type="button" id="v-indicators">Indicators</button>
       <button type="button" id="v-treemap">Treemap</button>
       <button type="button" id="v-matrix">Matrix</button>
     </div>
-    <input class="search" id="search" type="search" placeholder="Filter by name, job title, department, e-mail or phone" aria-label="Filter people">
+    <input class="search" id="search" type="search" placeholder="Filter by name, job title, department, location, e-mail or phone" aria-label="Filter people" hidden>
+    <button class="btn" id="export-cheatsheet" type="button">Export cheat sheet</button>
+    <button class="btn" id="export-xlsx" type="button">Export Excel</button>
     <button class="btn" id="export" type="button">Export CSV</button>
     <button class="btn" id="export-json" type="button">Export JSON</button>
     <button class="btn" id="open-full" type="button">Open full view</button>
@@ -155,7 +158,12 @@
     <span class="focus__count" id="focus-count"></span>
   </div>
 
-  <div class="stage" id="stage">
+  <section class="organigram" id="organigram" aria-label="Organigram">
+    <p class="empty" id="organigram-empty">The organigram appears here after a crawl. Export cheat sheet downloads the same page.</p>
+    <iframe id="organigram-frame" title="Organigram" sandbox="allow-scripts" hidden></iframe>
+  </section>
+
+  <div class="stage" id="stage" hidden>
     <canvas id="graph-canvas"></canvas>
     <canvas class="minimap" id="minimap" title="Click to jump to that part of the org chart"></canvas>
     <aside class="node-panel" id="node-panel" hidden></aside>
@@ -166,7 +174,7 @@
   <section class="data" id="treemap" hidden aria-label="Treemap"></section>
   <section class="data" id="matrix" hidden aria-label="Department by level matrix"></section>
 
-  <ul class="legend" id="legend">
+  <ul class="legend" id="legend" hidden>
     <li><i class="manager"></i> has direct reports</li>
     <li><i class="person"></i> no direct reports</li>
     <li><i class="chain"></i> chain up to the top (when selected)</li>

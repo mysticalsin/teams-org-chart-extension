@@ -381,6 +381,14 @@
       "fonction",
       "puesto"
     ],
+    "companyLabels": [
+      "empresa",
+      "company",
+      "soci[ée]t[ée]",
+      "entreprise",
+      "compa[ñn][ií]a",
+      "companhia"
+    ],
     "locationWords": [
       "brasil",
       "brazil",

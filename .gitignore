@@ -6,5 +6,6 @@ dist/
 !legacy/examples/*.csv
 !test/fixtures/*.csv
 *.xlsx
+!samples/contoso-organigram.xlsx
 .DS_Store
 e2e/.last-run.log

@@ -62,7 +62,19 @@ export function toPerson(raw) {
     jobTitle: firstString(raw, ['jobTitle', 'title', 'role']),
     department: firstString(raw, ['department', 'departmentName']),
     officeLocation: firstString(raw, ['officeLocation', 'physicalDeliveryOfficeName', 'office']),
+    company: firstString(raw, ['companyName', 'company']),
+    phone: firstPhone(raw),
   };
+}
+
+function firstPhone(raw) {
+  for (const key of ['businessPhones', 'phones']) {
+    const list = raw[key];
+    if (!Array.isArray(list)) continue;
+    const hit = list.find((value) => typeof value === 'string' && value.trim());
+    if (hit) return hit.trim();
+  }
+  return firstString(raw, ['mobilePhone', 'telephoneNumber', 'businessPhone', 'phone']);
 }
 
 function* walk(node, parent = undefined, key = undefined) {

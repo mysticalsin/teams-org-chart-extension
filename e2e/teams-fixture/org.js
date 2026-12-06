@@ -9,8 +9,9 @@
  */
 export const ME = 'me.crawler@contoso.com'; // the logged-in user: a decoy mailto outside the card
 
-const p = (first, last, email, title, dept, phone, manager, office = 'Sao Paulo') => ({
-  first, last, email, title, dept, phone, manager, office,
+const p = (first, last, email, title, dept, phone, manager, office = 'Sao Paulo', company = 'Contoso') => ({
+  first, last, email, title, dept, phone, manager, office, company,
+  mobile: phone.replace('5550-', '9888-'),
 });
 
 export const PEOPLE = [
@@ -31,8 +32,8 @@ export const PEOPLE = [
 
 /** Only ever seen in "Works with": not in the reporting structure. */
 export const PEERS = [
-  { first: 'Vitor', last: 'Barros', email: 'vitor.barros@contoso.com', title: 'Finance Analyst', dept: 'Finance', phone: '+55 11 5550-0201', office: 'Sao Paulo' },
-  { first: 'Marina', last: 'Cardoso', email: 'marina.cardoso@contoso.com', title: 'Legal Counsel', dept: 'Legal', phone: '+55 11 5550-0202', office: 'Sao Paulo' },
+  { first: 'Vitor', last: 'Barros', email: 'vitor.barros@contoso.com', title: 'Finance Analyst', dept: 'Finance', phone: '+55 11 5550-0201', mobile: '+55 11 9888-0201', office: 'Sao Paulo', company: 'Contoso' },
+  { first: 'Marina', last: 'Cardoso', email: 'marina.cardoso@contoso.com', title: 'Legal Counsel', dept: 'Legal', phone: '+55 11 5550-0202', mobile: '+55 11 9888-0202', office: 'Sao Paulo', company: 'Contoso' },
 ];
 
 export const SEED = 'helena.braga@contoso.com';

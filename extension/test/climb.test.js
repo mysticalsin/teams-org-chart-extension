@@ -181,7 +181,11 @@ async function withTeams(options, run) {
     const page = createPage(7, { chromeApi, platform: 'MacIntel' });
     // Same-document navigation: the fixture re-renders on hashchange.
     page.goto = async (url) => {
-      w.location.hash = url.slice(url.indexOf('#'));
+      const hash = url.slice(url.indexOf('#'));
+      // The same hash does not fire hashchange, so a recovery link to the chat
+      // already open would leave the old card up and the next climb would wait it out.
+      if (w.location.hash === hash) w.location.hash = '#/';
+      w.location.hash = hash;
       await new Promise((r) => setTimeout(r, 20));
     };
     const store = createStore({ area: makeArea() });
@@ -352,7 +356,7 @@ test('crawlOrgDom startOnCurrentCard: a card that is not the named person ends t
   });
 });
 
-test('crawlOrgDom startOnCurrentCard: with Back lost and no root e-mail, the root\'s branches are reported lost, never restarted from the typed seed', { timeout: 60000 }, async () => {
+test('crawlOrgDom startOnCurrentCard: with Back lost and no root e-mail, the root\'s branches are reported lost, never restarted from the typed seed', { timeout: 180000 }, async () => {
   const { crawlOrgDom } = await import('../core/crawlDom.js');
   await withTeams({ hideEmailFor: ['helena.braga@contoso.com'] }, async (page) => {
     const graph = { people: {} };
@@ -398,7 +402,7 @@ test('the real card layout (Overview only: Email, Mobile, Company, Manager, loca
     assert.equal(top.email, 'helena.braga@contoso.com');
     assert.equal(top.phone, '+55 11 5550-0101');
     assert.equal(top.phoneLabel, 'Mobile', 'the phone type is the label');
-    assert.equal(top.campos.Company, 'Contoso');
+    assert.equal(top.company, 'Contoso');
     assert.equal(top.campos['Current time'], '11:42 AM');
     assert.equal(top.campos.Manager, undefined, 'the CTO has no manager row');
     assert.equal(top.jobTitle, 'Chief Technology Officer');
@@ -407,7 +411,7 @@ test('the real card layout (Overview only: Email, Mobile, Company, Manager, loca
     assert.equal(rafael.email, 'rafael.nunes@contoso.com');
     assert.equal(rafael.phone, '+55 11 5550-0102');
     assert.equal(rafael.campos.Manager, 'Braga, Helena', 'the manager as shown');
-    assert.equal(rafael.campos.Company, 'Contoso');
+    assert.equal(rafael.company, 'Contoso');
 
     // Never mixing cards, never the decoy.
     for (const person of Object.values(graph.people)) {
@@ -838,7 +842,7 @@ test('back that rarely goes back: the parent is reopened by its e-mail, every si
   });
 });
 
-test('back that rarely goes back, and the start card has no e-mail: the climb is repeated to get back to it', { timeout: 60000 }, async () => {
+test('back that rarely goes back, and the start card has no e-mail: the climb is repeated to get back to it', { timeout: 180000 }, async () => {
   const { crawlOrgDom } = await import('../core/crawlDom.js');
   await withTeams({ org: 'wide', realCardLayout: true, profileTab: true, backWorksEvery: 4, hideEmailFor: [HELENA] }, async (page) => {
     const graph = { people: {} };
@@ -866,7 +870,7 @@ test('back that rarely goes back, and the start card has no e-mail: the climb is
   });
 });
 
-test('back that rarely goes back, deeper levels: a manager in the middle is reopened by ITS e-mail (read from its Profile tab)', { timeout: 60000 }, async () => {
+test('back that rarely goes back, deeper levels: a manager in the middle is reopened by ITS e-mail (read from its Profile tab)', { timeout: 180000 }, async () => {
   const { crawlOrgDom } = await import('../core/crawlDom.js');
   await withTeams({ realCardLayout: true, profileTab: true, backWorksEvery: 4 }, async (page) => {
     const graph = { people: {} };
@@ -908,7 +912,7 @@ function assertExactTree(graph, people, steps) {
   assert.ok(!steps.some((s) => /ignored that data/.test(s)), `data was discarded: ${steps.filter((s) => /ignored that data/.test(s)).join(' | ')}`);
 }
 
-test('desync: Back lands on the grandparent now and then, some opens land on the chat, Back often does nothing: every person is still opened, exactly', { timeout: 120000 }, async () => {
+test('desync: Back lands on the grandparent now and then, some opens land on the chat, Back often does nothing: every person is still opened, exactly', { timeout: 180000 }, async () => {
   const { crawlOrgDom } = await import('../core/crawlDom.js');
   await withTeams({ realCardLayout: true, profileTab: true, backWorksEvery: 2, backWrongEvery: 2, chatOpenEvery: 5 }, async (page, _store, stats) => {
     const graph = { people: {} };

@@ -173,8 +173,8 @@ v0.3.1: everything runs inside the user's own session and stays in local storage
 > parallel task starts with a Teams page load (the most expensive operation per v0.3.1's
 > measurements), while the single-tab crawl moves by card clicks. The expected 2.5 to 3x
 > rested on an assumption the measurement disproved. Shipping it would add risk on a real
-> tenant (several tabs of one account, Conditional Access) for no gain. The real speed lever
-> remains Microsoft Graph (`User.Read.All`, admin consent). Kept from that work on the main
+> tenant (several tabs of one account, Conditional Access) for no gain. The speed lever that
+> stayed is the single-tab crawl. Kept from that work on the main
 > line: the offline e2e harness (no real DNS; extension-opened windows routed to the fake)
 > and the realistic-latency fake Teams. The original plan follows, for the record.
 
@@ -249,5 +249,5 @@ this person), `1`, `2`, `3` (levels up) or `"top"`; anything else is a 400.
 
 This collects colleagues' personal data. Before running "No limit" across a whole company or
 a client tenant: align with IT/Security/Privacy (GDPR) and the client's terms. Conditional
-Access may flag automation. Microsoft Graph (`User.Read.All`) remains the supported production
-path; this tool proves the value and supports that request.
+Access may flag automation. This extension does not call Microsoft Graph and does not need an
+Azure or Entra app. It reads the Teams page in the browser and keeps the chart there.

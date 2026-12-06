@@ -142,6 +142,10 @@ export function createPage(tabId, { chromeApi = globalThis.chrome, log = () => {
   async function poll(what, waitingFor, opts, attempt) {
     const ms = timeoutOf(opts);
     const deadline = Date.now() + ms;
+    // The first checks are close together: a card that updates in a few dozen
+    // milliseconds should not wait out a full 150ms poll. The gap then grows
+    // back to POLL_MS so a miss does not hammer the tab.
+    let gap = 0;
     for (;;) {
       try {
         const r = await attempt();
@@ -150,7 +154,10 @@ export function createPage(tabId, { chromeApi = globalThis.chrome, log = () => {
         if (isFatal(err)) throw err;
       }
       if (Date.now() >= deadline) throw new TimeoutError(timeoutMessage(what, ms, waitingFor));
-      await sleep(Math.min(POLL_MS, Math.max(0, deadline - Date.now())));
+      gap = gap === 0 ? 12 : Math.min(POLL_MS, gap + 12);
+      const left = deadline - Date.now();
+      if (left <= 0) throw new TimeoutError(timeoutMessage(what, ms, waitingFor));
+      await sleep(Math.min(gap, left));
     }
   }
 
@@ -451,7 +458,13 @@ export function createPage(tabId, { chromeApi = globalThis.chrome, log = () => {
       let probing = false;
       try {
         if (waitUntil !== 'load') await exec(markDocument, []).catch(() => {});
+        const before = await url().catch(() => '');
         await chromeApi.tabs.update(tabId, { url: target });
+        // Chrome does not navigate when the tab is already on this URL, so a
+        // recovery deep link to the open chat would never rebuild the page.
+        if (before && before === target && chromeApi.tabs.reload) {
+          await chromeApi.tabs.reload(tabId).catch(() => {});
+        }
         const timedOut = new Promise((_, reject) => {
           if (ms === Infinity) return;
           timer = setTimeout(

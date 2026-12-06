@@ -18,6 +18,8 @@
 import { formatProgress, resolveScope } from './core/crawler-core.js';
 import { normalizeEmail } from './core/extract.js';
 import { toCsv } from './core/csv.js';
+import { toCheatSheet } from './core/cheatsheet.js';
+import { toWorkbookBase64 } from './core/xlsx.js';
 import { bindStore } from './core/store.js';
 import { validateOverride, LIMITS } from './core/labels.js';
 import { resolveStartFrom, hasNoReportsToCrawl, NO_REPORTS_WARNING } from './core/climb.js';
@@ -678,6 +680,38 @@ export function createRouter(deps) {
           'Content-Disposition': `attachment; filename="${fileName}"`,
         },
         body: toCsv(graph),
+      };
+    }
+
+    // Same graph as the CSV, as a workbook (People + Relationships) and as the
+    // interactive organigram. Both are built here so a download matches storage.
+    if (method === 'GET' && (pathname === '/api/xlsx' || pathname === '/api/cheatsheet')) {
+      const slug = await currentSlug();
+      const graph = state.running ? state.graph : slug ? await store.loadGraph(slug) : { people: {} };
+      if (Object.keys(graph.people ?? {}).length === 0) return reply(409, { error: 'no people collected yet' });
+      const companies = await store.listCompanies();
+      const company = companies.find((item) => item.slug === slug);
+      const title = company?.name || 'Organigram';
+      if (pathname === '/api/cheatsheet') {
+        const fileName = slug ? `organigram-${slug}.html` : 'organigram.html';
+        return {
+          status: 200,
+          headers: {
+            'Content-Type': 'text/html; charset=utf-8',
+            'Content-Disposition': `attachment; filename="${fileName}"`,
+          },
+          body: toCheatSheet(graph, { title }),
+        };
+      }
+      const fileName = slug ? `organigram-${slug}.xlsx` : 'organigram.xlsx';
+      return {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          'Content-Disposition': `attachment; filename="${fileName}"`,
+          'X-Body-Encoding': 'base64',
+        },
+        body: toWorkbookBase64(graph),
       };
     }
 
