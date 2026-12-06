@@ -5,16 +5,54 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Teams Org Chart</title>
 <style>
-  body { margin: 0; font: 16px/1.5 ui-sans-serif, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color: #1b1a2e; background: #f5f4fa; }
-  main { max-width: 40rem; margin: 0 auto; padding: 3rem 1.25rem; }
-  a { color: #3d4196; }
+  :root { color-scheme: light; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    display: flex;
+    flex-direction: column;
+    background: #f5f2ec;
+    color: #17140f;
+    font: 14px/1.4 ui-sans-serif, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  }
+  header {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    height: 52px;
+    padding: 0 16px;
+    background: #1b1a2e;
+    color: #f5f4fa;
+    flex: none;
+  }
+  header strong { font-size: 15px; letter-spacing: -0.01em; }
+  header span { color: #c8c6dc; font-size: 12px; }
+  nav { margin-left: auto; display: flex; gap: 8px; }
+  a.btn {
+    display: inline-flex;
+    align-items: center;
+    height: 32px;
+    padding: 0 12px;
+    border-radius: 8px;
+    background: #5b5fc7;
+    color: #fff;
+    text-decoration: none;
+    font-weight: 650;
+  }
+  a.quiet { color: #ecebf6; text-decoration: none; padding: 0 8px; }
+  iframe { flex: 1; width: 100%; border: 0; background: #f5f2ec; }
 </style>
 </head>
 <body>
-<main>
-  <h1>Teams Org Chart</h1>
-  <p>This site hosts the privacy policy for the Teams Org Chart browser extension.</p>
-  <p><a href="privacy.html">Privacy policy</a></p>
-</main>
+<header>
+  <strong>Teams Org Chart</strong>
+  <span>Click a person, search, or switch Map, People, and Links. This chart is the fictional Contoso sample.</span>
+  <nav>
+    <a class="quiet" href="privacy.html">Privacy</a>
+    <a class="btn" href="https://github.com/mysticalsin/teams-org-chart-extension/releases/download/v0.4.0/teams-org-chart-extension-v0.4.0.zip">Install extension</a>
+    <a class="btn" href="app.html">Open full screen</a>
+  </nav>
+</header>
+<iframe title="Contoso organigram" src="app.html"></iframe>
 </body>
 </html>
