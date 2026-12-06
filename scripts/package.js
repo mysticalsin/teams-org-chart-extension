@@ -129,6 +129,13 @@ export function referencesOf(relative, text) {
   return [...refs].filter((r) => !/^(https?:|data:|chrome:|chrome-extension:|#)/.test(r));
 }
 
+/** Width and height from a PNG IHDR, or null when the bytes are not a PNG. */
+function pngDimensions(buffer) {
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  if (buffer.length < 26 || !buffer.subarray(0, 8).equals(png) || buffer.toString('ascii', 12, 16) !== 'IHDR') return null;
+  return { width: buffer.readUInt32BE(16), height: buffer.readUInt32BE(20) };
+}
+
 function validate(files) {
   const byName = new Map(files.map((f) => [f.relative, f]));
   const problems = [];
@@ -146,6 +153,16 @@ function validate(files) {
   const description = String(manifest.description ?? '');
   if (!description) problems.push('manifest has no description');
   if (description.length > 132) problems.push(`description is ${description.length} chars, the Web Store limit is 132`);
+  for (const [declared, iconPath] of Object.entries(manifest.icons ?? {})) {
+    const file = byName.get(iconPath);
+    if (!file) continue;
+    const dim = pngDimensions(readFileSync(file.absolute));
+    const expected = Number(declared);
+    if (!dim || dim.width !== expected || dim.height !== expected) {
+      const actual = dim ? `${dim.width}x${dim.height}` : 'not a PNG';
+      problems.push(`icon ${iconPath} is ${actual}, manifest declares ${declared}x${declared}`);
+    }
+  }
 
   const manifestPaths = [
     manifest.background?.service_worker,

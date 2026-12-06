@@ -18,16 +18,16 @@ You need: Google Chrome (or Edge) and a Teams web login (teams.microsoft.com or 
 
 **Developer mode is greyed out or missing?** Your company's Chrome is managed and the IT policy blocks it (the policies are `DeveloperToolsAvailability` and `ExtensionInstallBlocklist`). Do not look for a workaround. Use Route B or C, or ask IT.
 
-## Route B: Chrome Web Store, unlisted (one link, automatic updates)
+## Route B: Chrome Web Store, public (search or a link, automatic updates)
 
-What you get: colleagues click one link, press "Add to Chrome", and Chrome keeps the extension up to date by itself. Unlisted means it does not show up in store search, only people with the link find it.
+What you get: colleagues press **Add to Chrome**, or **Add to Edge** once that listing is live. The browser keeps the extension up to date by itself. The listing is **public**: it can show up in store search, and anyone can install it. It is not limited to people who were sent a private link.
 
-What Tony has to do (publishing is a decision for Tony and IT, not something this repo does by itself):
+What Tony has to do (publishing is a decision for Tony and IT, not something this repo does by itself). The exact dashboard fields are in `PUBLISH.md`:
 
-1. Open a Chrome Web Store developer account (a one-time registration fee applies).
+1. Open a Chrome Web Store developer account (a one-time registration fee applies). The same zip can also be submitted to Edge Add-ons.
 2. Upload `dist/teams-org-chart-extension-v<version>.zip` (made with `npm run package`).
-3. Fill in the listing from `STORE-LISTING.md` and set visibility to **Unlisted**.
-4. Give the link to `PRIVACY.md` (published at a public web address) as the privacy policy.
+3. Fill in the listing from `STORE-LISTING.md` and set visibility to **Public**.
+4. Give the public HTTPS address of `docs/privacy.html` (see `PUBLISH.md`) as the privacy policy. The store rejects the submission if that address does not load.
 5. Submit for review.
 
 Review takes days, sometimes longer. Reviewers look hard at the optional `debugger` permission, so expect questions (answers are prepared in `STORE-LISTING.md`). Every update goes through review again.

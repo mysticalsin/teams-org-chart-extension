@@ -5,12 +5,14 @@
   "type": "module",
   "description": "Chrome extension port of teams-org-chart v0.3.1: maps a company's org chart from Teams web through the user's own session.",
   "scripts": {
-    "test": "npm run test:legacy && npm run test:ext && npm run test:package",
+    "test": "npm run test:legacy && npm run test:ext && npm run test:package && npm run test:publish",
     "test:legacy": "node --test legacy/test/*.test.js",
     "test:ext": "node --test extension/test/*.test.js",
     "test:e2e": "node --test e2e/*.test.js",
     "package": "node scripts/package.js",
+    "store-assets": "node scripts/store-assets.js",
     "test:package": "node --test test/package.test.js",
+    "test:publish": "node --test test/publish.test.js",
     "test:e2e:packaged": "npm run package && TOC_E2E_EXTENSION_DIR=dist/teams-org-chart-extension-v0.4.0 node --test e2e/*.test.js",
     "live": "npm run package && node scripts/live-run.mjs"
   },
