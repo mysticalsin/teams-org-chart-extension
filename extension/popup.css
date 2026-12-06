@@ -21,7 +21,7 @@
 * { box-sizing: border-box; }
 body {
   margin: 0;
-  width: 320px;
+  width: 340px;
   padding: 14px;
   background: var(--paper);
   color: var(--ink);

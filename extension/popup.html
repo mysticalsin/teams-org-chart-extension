@@ -18,6 +18,14 @@
 <form id="capture-form">
   <label for="seed">Starting person's e-mail</label>
   <input id="seed" type="email" placeholder="first.last@company.com" autocomplete="off" required>
+  <label for="startfrom">Start from</label>
+  <select id="startfrom">
+    <option value="0" selected>This person</option>
+    <option value="1">Their manager</option>
+    <option value="2">2 levels up</option>
+    <option value="3">3 levels up</option>
+    <option value="top">The top of the organization</option>
+  </select>
   <label for="depth">Levels down</label>
   <select id="depth">
     <option value="1">1</option>

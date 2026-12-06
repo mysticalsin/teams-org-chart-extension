@@ -131,7 +131,7 @@ const CSS = `
   --av-ink: #3C362C;
   --shadow-1: 0 1px 2px rgba(23,20,15,.05), 0 8px 24px rgba(23,20,15,.05);
   --shadow-2: 0 20px 60px rgba(23,20,15,.20);
-  --nw: 252px; --nh: 112px; --r: 14px;
+  --nw: 252px; --nh: 136px; --r: 14px;
   color-scheme: light;
 }
 :root[data-theme="dark"] {
@@ -253,7 +253,7 @@ svg.edges { position: absolute; left: 0; top: 0; overflow: visible; pointer-even
 .node .nm { font-size: 13px; line-height: 1.2; font-weight: 650; }
 .node .tt { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 11.5px; line-height: 1.25; }
 .node .em { font-size: 11px; line-height: 1.25; color: var(--accent); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.node .mt { margin-top: 1px; font: 500 10.5px/1.25 var(--font-mono); color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.node .mt, .node .mo { margin-top: 1px; font: 500 10.5px/1.25 var(--font-mono); color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .node .mg { font-size: 10.5px; line-height: 1.25; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tg {
   position: absolute; right: -11px; top: 50%; transform: translateY(-50%);
@@ -293,7 +293,7 @@ const CLIENT = `
   var byId = {};
   people.forEach(function (p) { byId[p.id] = p; });
   var state = { view: 'map', q: '', dept: '', loc: '', missing: false, depth: 'all', collapsed: {}, selected: null, cam: { x: 48, y: 72, k: 1 } };
-  var NW = 252, NH = 112, GX = 16, GY = 52;
+  var NW = 252, NH = 136, GX = 16, GY = 36;
 
   function initials(name) {
     var parts = String(name || '?').split(/[^\\p{L}\\p{N}]+/u).filter(Boolean);
@@ -318,7 +318,7 @@ const CLIENT = `
     if (state.loc && p.location !== state.loc) return false;
     if (state.missing && !(p.missing && p.missing.length)) return false;
     if (state.q) {
-      var hay = [p.name, p.email, p.title, p.department, p.location, p.phone, p.company].filter(Boolean).join(' ').toLowerCase();
+      var hay = [p.name, p.email, p.title, p.department, p.location, p.phone, p.mobile, p.company].filter(Boolean).join(' ').toLowerCase();
       if (hay.indexOf(state.q) < 0) return false;
     }
     return true;
@@ -671,13 +671,18 @@ const CLIENT = `
       contact.push((p.directReportCount || 0) + ' reports');
       var mt = el('div', 'mt'); text(mt, contact.join(' \\u00b7 '));
       body.appendChild(mt);
+      if (p.phone && p.mobile && p.mobile !== p.phone) {
+        var mo = el('div', 'mo'); text(mo, p.mobile);
+        body.appendChild(mo);
+      }
       if (manager) {
         var mg = el('div', 'mg'); text(mg, 'Reports to ' + manager);
         body.appendChild(mg);
       }
-      var tip = [p.name, p.title, p.department, p.company, p.email, p.phone, p.location, manager].filter(Boolean);
+      var tip = [p.name, p.title, p.department, p.company, p.email, p.phone, p.mobile, p.location, manager].filter(Boolean);
       tip.push((p.directReportCount || 0) + ' reports');
       btn.title = tip.join('\\n');
+      btn.setAttribute('aria-label', tip.join('. '));
       btn.appendChild(avatar); btn.appendChild(body);
       btn.addEventListener('click', function (event) { event.stopPropagation(); open(id); });
       if (p.reports && p.reports.length) {
@@ -764,7 +769,7 @@ const CLIENT = `
       var tr = el('tr');
       var cells = mode === 'links'
         ? [row.person.name, row.manager ? row.manager.name : '', row.type, row.person.email || '', row.person.location || '']
-        : [row.name, row.title || '', row.email || '', row.phone || '', row.location || '', row.department || '', row.company || '',
+        : [row.name, row.title || '', row.email || '', row.phone || row.mobile || '', row.location || '', row.department || '', row.company || '',
            (row.managerId && byId[row.managerId] ? byId[row.managerId].name : ''), String(row.directReportCount || 0),
            (row.missing || []).join(', ')];
       cells.forEach(function (value) { var td = el('td'); td.textContent = value; tr.appendChild(td); });
