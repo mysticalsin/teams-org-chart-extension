@@ -16,4 +16,10 @@ jobs:
       - run: npm install
       - run: npx playwright install --with-deps chromium
       - run: npm test
+      - run: npm run package
+      - uses: actions/upload-artifact@v4
+        with:
+          name: teams-org-chart-extension
+          path: dist/teams-org-chart-extension-v*.zip
+          if-no-files-found: error
       - run: npm run test:e2e

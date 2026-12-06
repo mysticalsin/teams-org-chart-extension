@@ -92,6 +92,18 @@ test('a referenced file missing from the package fails loudly', () => {
   }
 });
 
+test('an icon whose pixels do not match the manifest size fails', () => {
+  const src = copyExtension();
+  const out = temp();
+  try {
+    writeFileSync(join(src, 'icons', 'icon-128.png'), readFileSync(join(src, 'icons', 'icon-16.png')));
+    assert.throws(() => buildPackage({ srcDir: src, outDir: out }), /icon icons\/icon-128\.png is 16x16, manifest declares 128x128/);
+  } finally {
+    rmSync(src, { recursive: true, force: true });
+    rmSync(out, { recursive: true, force: true });
+  }
+});
+
 test('manifest rules: long description, bad version, inline script', () => {
   const cases = [
     ['description', (m) => { m.description = 'x'.repeat(133); }, /133 chars/],

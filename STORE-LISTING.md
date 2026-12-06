@@ -10,7 +10,7 @@ Teams Org Chart
 
 Maps your company's org chart from Teams web, using your own signed-in session. Everything stays in this browser.
 
-(This is the manifest description, 112 characters. `npm run package` fails if it goes over 132.)
+(This is the manifest description, 113 characters. `npm run package` fails if it goes over 132.)
 
 ## Long description
 
@@ -27,6 +27,10 @@ How it works
 Please note
 - It reads colleagues' personal data from Teams. Get approval from your IT, Security and Privacy teams before using it at scale or on a client tenant.
 - An optional "debugger" permission makes clicks more reliable. It is asked only when you start a run, and the extension works without it.
+
+## Visibility
+
+**Public** (Tony, 2026-12-06). The listing can appear in Chrome Web Store search, and anyone can install it with Add to Chrome. Do not set it to Unlisted. The Edge Add-ons listing is public as well: do not hide it.
 
 ## Category
 
@@ -52,12 +56,18 @@ Build and export an org chart of a company by reading the reporting lines shown 
 - **Authentication information, health, financial, location, web history, user activity, website content other than the above:** No.
 - **Remote code:** No. All code is in the package. No `eval`, no remote scripts.
 - Tick the three required certifications (no sale of data, no unrelated use, no creditworthiness use).
-- **Privacy policy URL:** publish `PRIVACY.md` at a public address and paste the link.
+- **Privacy policy URL:** paste the public HTTPS address of `docs/privacy.html` once it loads. The intended GitHub Pages address is `https://mysticalsin.github.io/teams-org-chart-extension/privacy.html`. It stays a 404 until the repo is public and Pages is enabled (see `PUBLISH.md`). Do not submit while that URL fails.
 
 ## Notes for the reviewer (put in the "test instructions" field)
 
-The extension needs a Microsoft Teams web login to be tried, so it cannot be tested anonymously. Offer a test tenant account or a screen recording. Explain: it is an internal-productivity tool for company staff, published as Unlisted.
+The extension needs a Microsoft Teams web login to be tried, so it cannot be tested anonymously. Offer a test tenant account or a screen recording. Explain: it is a productivity tool for company staff, published as **Public**, and it reads colleagues' profile data only inside the signed-in user's browser.
 
 ## Review expectations
 
-The Web Store looks closely at the `debugger` permission, and at a tool that reads other people's data. Publish with `debugger` as an **optional** permission (as the manifest does), expect questions or a request for a video, answer from the justification above, and plan for several days. If review rejects the debugger, the fallback is to remove it from `optional_permissions`: the plain-click mode keeps working.
+The Web Store looks closely at the `debugger` permission, and at a tool that reads other people's data. A public listing gets that review with no install-link restriction. Publish with `debugger` as an **optional** permission (as the manifest does), expect questions or a request for a video, answer from the justification above, and plan for several days. If review rejects the debugger, the fallback is to remove it from `optional_permissions`: the plain-click mode keeps working.
+
+The name includes "Teams", which is Microsoft's product name. A public listing is more likely to be asked about that. The extension is not published by Microsoft. If review asks, say it works with the Teams web app the user already has open, and that it is not a Microsoft product.
+
+## Store images
+
+Listing images live in `store/` and are not part of the zip. Regenerate them with `npm run store-assets`. What each file is, and that the people in the pictures are the fictional Contoso sample, is written in `store/README.md` and `PUBLISH.md`.

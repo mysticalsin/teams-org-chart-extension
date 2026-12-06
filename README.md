@@ -19,7 +19,7 @@ npm run package        # builds dist/teams-org-chart-extension-v<version>.zip an
 
 - `test:e2e` needs Playwright's Chromium and must run outside a sandbox (it opens a real browser).
 - `npm run package` uses an inclusion list and refuses anything that looks like personal data (org.json, CSV files, data/, .session/, logs) or a symlink. It also checks the manifest, the icons, every import and that app.html has no inline scripts.
-- `PRIVACY.md` and `STORE-LISTING.md` are for publishing; `INSTALL.md` is for colleagues.
+- `PRIVACY.md`, `STORE-LISTING.md` and `PUBLISH.md` are for publishing; `INSTALL.md` is for colleagues. The page to host as the privacy-policy URL is `docs/privacy.html`.
 
 ## Architecture
 
