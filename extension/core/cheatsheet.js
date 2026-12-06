@@ -131,7 +131,7 @@ const CSS = `
   --av-ink: #3C362C;
   --shadow-1: 0 1px 2px rgba(23,20,15,.05), 0 8px 24px rgba(23,20,15,.05);
   --shadow-2: 0 20px 60px rgba(23,20,15,.20);
-  --nw: 280px; --nh: 168px; --r: 14px;
+  --nw: 280px; --nh: 176px; --r: 14px;
   color-scheme: light;
 }
 :root[data-theme="dark"] {
@@ -243,6 +243,10 @@ select, .btn {
 svg.edges { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
 .edge { fill: none; stroke: var(--edge); stroke-width: 1.75; stroke-linecap: square; stroke-linejoin: miter; }
 .edge.on { stroke: var(--accent); stroke-width: 2.25; }
+.level {
+  position: absolute; width: 68px; font: 650 10px/1.2 var(--font-mono);
+  letter-spacing: .08em; text-transform: uppercase; color: var(--ink-3);
+}
 .node {
   position: absolute; width: var(--nw); height: var(--nh); padding: 10px 12px 8px;
   display: flex; gap: 10px; align-items: flex-start; text-align: left; background: var(--surface);
@@ -263,6 +267,7 @@ svg.edges { position: absolute; left: 0; top: 0; overflow: visible; pointer-even
 .node .ft { margin-top: auto; padding-top: 5px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 2px; }
 .node .count { align-self: flex-start; font: 650 10px/1 var(--font-mono); letter-spacing: .02em; color: var(--accent); background: var(--accent-tint); border-radius: 999px; padding: 3px 7px; }
 .node .mg { font-size: 10.5px; line-height: 1.25; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.node .bar { position: absolute; left: 0; top: 12px; bottom: 12px; width: 4px; border-radius: 0 4px 4px 0; }
 .tg {
   position: absolute; right: -11px; top: 50%; transform: translateY(-50%);
   min-width: 22px; height: 22px; border-radius: 11px; border: 1px solid var(--line-2);
@@ -301,7 +306,7 @@ const CLIENT = `
   var byId = {};
   people.forEach(function (p) { byId[p.id] = p; });
   var state = { view: 'map', q: '', dept: '', loc: '', missing: false, depth: 'all', collapsed: {}, selected: null, cam: { x: 48, y: 72, k: 1 } };
-  var NW = 280, NH = 168, GX = 22, GY = 48;
+  var NW = 280, NH = 176, GX = 28, GY = 56, GUTTER = 78;
 
   function initials(name) {
     var parts = String(name || '?').split(/[^\\p{L}\\p{N}]+/u).filter(Boolean);
@@ -357,7 +362,7 @@ const CLIENT = `
     return out.reverse();
   }
   function layout(ids) {
-    var pos = {}, seen = {}, cursor = 0;
+    var pos = {}, seen = {}, cursor = GUTTER;
     function kids(id) {
       if (state.collapsed[id]) return [];
       return (byId[id].reports || []).filter(function (k) { return ids[k] && !seen[k]; });
@@ -632,18 +637,38 @@ const CLIENT = `
     svg.setAttribute('height', String(maxY + 80));
     var anc = {};
     chain(state.selected || '').forEach(function (p) { anc[p.id] = true; });
+    var band = {};
+    list.forEach(function (id) {
+      var depth = Math.round(pos[id].y / (NH + GY));
+      band[depth] = true;
+    });
+    Object.keys(band).sort(function (a, b) { return Number(a) - Number(b); }).forEach(function (depth) {
+      var label = el('div', 'level');
+      label.textContent = 'Level ' + (Number(depth) + 1);
+      label.style.left = '0px';
+      label.style.top = (Number(depth) * (NH + GY) + 14) + 'px';
+      stage.appendChild(label);
+    });
     list.forEach(function (id) {
       if (state.collapsed[id]) return;
-      (byId[id].reports || []).forEach(function (child) {
-        if (!pos[child]) return;
-        var path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-        var x1 = pos[id].x + NW / 2, y1 = pos[id].y + NH;
-        var x2 = pos[child].x + NW / 2, y2 = pos[child].y;
-        var ym = y1 + Math.round((y2 - y1) * 0.46);
-        path.setAttribute('d', 'M ' + x1 + ' ' + y1 + ' V ' + ym + ' H ' + x2 + ' V ' + y2);
-        path.setAttribute('class', 'edge' + (anc[id] && anc[child] ? ' on' : ''));
-        svg.appendChild(path);
+      var kids = (byId[id].reports || []).filter(function (child) { return pos[child]; });
+      if (!kids.length) return;
+      var x1 = pos[id].x + NW / 2, y1 = pos[id].y + NH;
+      var y2 = pos[kids[0]].y;
+      var ym = y1 + Math.round((y2 - y1) * 0.46);
+      var xs = kids.map(function (child) { return pos[child].x + NW / 2; });
+      var left = Math.min.apply(null, xs);
+      var right = Math.max.apply(null, xs);
+      var d = 'M ' + x1 + ' ' + y1 + ' V ' + ym + ' H ' + left;
+      if (right !== left) d += ' H ' + right;
+      kids.forEach(function (child) {
+        d += ' M ' + (pos[child].x + NW / 2) + ' ' + ym + ' V ' + pos[child].y;
       });
+      var path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      path.setAttribute('d', d);
+      var hot = anc[id] && kids.some(function (child) { return anc[child]; });
+      path.setAttribute('class', 'edge' + (hot ? ' on' : ''));
+      svg.appendChild(path);
     });
     stage.appendChild(svg);
     if (!list.length) {
@@ -693,6 +718,13 @@ const CLIENT = `
       tip.push((p.directReportCount || 0) + ' reports');
       btn.title = tip.join('\\n');
       btn.setAttribute('aria-label', tip.join('. '));
+      if (p.department) {
+        var bar = el('span', 'bar');
+        var hue = 0;
+        for (var i = 0; i < p.department.length; i++) hue = (hue * 33 + p.department.charCodeAt(i)) % 360;
+        bar.style.background = 'hsl(' + hue + ', 38%, 46%)';
+        btn.appendChild(bar);
+      }
       btn.appendChild(avatar); btn.appendChild(body);
       btn.addEventListener('click', function (event) { event.stopPropagation(); open(id); });
       if (p.reports && p.reports.length) {
