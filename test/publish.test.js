@@ -42,6 +42,17 @@ function jpegSize(path) {
   assert.fail(`${path} has no JPEG size marker`);
 }
 
+test('the Pages home is a clickable organigram', () => {
+  const home = read('docs/index.html');
+  const app = read('docs/app.html');
+  assert.match(home, /src="app\.html"/);
+  assert.match(home, /Open full screen/);
+  assert.match(app, /<title>Contoso organigram<\/title>/);
+  assert.match(app, /id="org-data"/);
+  assert.match(app, /data-view="map"/);
+  assert.equal(app, read('samples/contoso-organigram.html'));
+});
+
 test('the privacy page says the same thing as PRIVACY.md', () => {
   const md = read('PRIVACY.md');
   const html = read('docs/privacy.html');
