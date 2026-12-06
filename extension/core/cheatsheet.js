@@ -124,20 +124,20 @@ const CSS = `
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --bg: #F5F2EC; --bg-2: #ECE8E0; --surface: #FFFFFF; --surface-2: #FAF8F4; --sunk: #E9E4DA;
   --ink: #17140F; --ink-2: #4B453B; --ink-3: #686155;
-  --line: rgba(23,20,15,.10); --line-2: rgba(23,20,15,.20);
+  --line: rgba(23,20,15,.10); --line-2: rgba(23,20,15,.20); --edge: rgba(23,20,15,.42); --grid: rgba(23,20,15,.16);
   --accent: #B5340F; --accent-ink: #FFFFFF; --accent-tint: rgba(181,52,15,.10); --accent-line: rgba(181,52,15,.45);
   --ok: #1F6B45; --warn: #8A5708;
   --av1: #E8DFD0; --av2: #DDE3D9; --av3: #D9DFE6; --av4: #EAD9D3; --av5: #E3DBE8; --av6: #E6E1C9;
   --av-ink: #3C362C;
   --shadow-1: 0 1px 2px rgba(23,20,15,.05), 0 8px 24px rgba(23,20,15,.05);
   --shadow-2: 0 20px 60px rgba(23,20,15,.20);
-  --nw: 252px; --nh: 136px; --r: 14px;
+  --nw: 280px; --nh: 168px; --r: 14px;
   color-scheme: light;
 }
 :root[data-theme="dark"] {
   --bg: #0F0E0C; --bg-2: #151310; --surface: #181613; --surface-2: #1E1B17; --sunk: #100F0D;
   --ink: #F2EDE4; --ink-2: #C2BAAC; --ink-3: #9A9385;
-  --line: rgba(242,237,228,.10); --line-2: rgba(242,237,228,.20);
+  --line: rgba(242,237,228,.10); --line-2: rgba(242,237,228,.20); --edge: rgba(242,237,228,.42); --grid: rgba(242,237,228,.16);
   --accent: #FF6B3D; --accent-ink: #170A04; --accent-tint: rgba(255,107,61,.13); --accent-line: rgba(255,107,61,.5);
   --ok: #57C48B; --warn: #E3A845;
   --av1: #3A342A; --av2: #2F3A31; --av3: #2C3441; --av4: #42302B; --av5: #39303F; --av6: #3D3A27;
@@ -176,12 +176,14 @@ button { cursor: pointer; }
 .topbar {
   height: 60px; display: flex; align-items: center; gap: 14px; padding: 0 22px;
   border-bottom: 1px solid var(--line); background: var(--bg); position: sticky; top: 0; z-index: 5;
+  min-width: 0;
 }
+.topbar > div { min-width: 0; }
 .topbar h1 { font: 400 26px/1 var(--font-display); margin: 0; letter-spacing: -.02em; }
 .topbar .sub { color: var(--ink-3); font: 500 11px/1 var(--font-mono); letter-spacing: .04em; }
 .search {
   margin-left: auto; height: 36px; border-radius: 10px; border: 1px solid var(--line-2);
-  background: var(--surface); padding: 0 12px; min-width: min(320px, 40vw);
+  background: var(--surface); padding: 0 12px; width: min(340px, 42%); min-width: 0; max-width: 340px;
 }
 #view { flex: 1; min-height: 0; }
 .page { max-width: 1180px; margin: 0 auto; padding: 28px 28px 80px; }
@@ -229,7 +231,8 @@ select, .btn {
 .tbl tr:hover td { background: var(--surface-2); }
 .miss { color: var(--warn); font: 500 11px/1.3 var(--font-mono); }
 .mapwrap { position: relative; height: calc(100vh - 60px); overflow: hidden; background:
-  radial-gradient(circle at 1px 1px, rgba(23,20,15,.14) 1px, transparent 0) 0 0 / 22px 22px; cursor: grab; }
+  linear-gradient(180deg, transparent, var(--line)),
+  radial-gradient(circle at 1px 1px, var(--grid) 1px, transparent 0) 0 0 / 22px 22px; cursor: grab; }
 .mapwrap:active { cursor: grabbing; }
 .maptools {
   position: absolute; z-index: 3; left: 16px; right: 16px; top: 14px;
@@ -238,22 +241,27 @@ select, .btn {
 .maptools > * { pointer-events: auto; }
 .stage { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
 svg.edges { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
-.edge { fill: none; stroke: var(--line-2); stroke-width: 1.5; }
-.edge.on { stroke: var(--accent); stroke-width: 2; }
+.edge { fill: none; stroke: var(--edge); stroke-width: 1.75; stroke-linecap: square; stroke-linejoin: miter; }
+.edge.on { stroke: var(--accent); stroke-width: 2.25; }
 .node {
-  position: absolute; width: var(--nw); height: var(--nh); padding: 8px 10px;
-  display: flex; gap: 8px; text-align: left; background: var(--surface);
-  border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow-1);
+  position: absolute; width: var(--nw); height: var(--nh); padding: 10px 12px 8px;
+  display: flex; gap: 10px; align-items: flex-start; text-align: left; background: var(--surface);
+  border: 1px solid var(--line-2); border-radius: 14px; box-shadow: var(--shadow-1);
 }
+.node.root { box-shadow: inset 0 3px 0 var(--accent), var(--shadow-1); }
 .node:hover { border-color: var(--ink-3); }
-.node.sel { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-tint), var(--shadow-1); }
+.node.sel { border-color: var(--accent); box-shadow: inset 0 3px 0 var(--accent), 0 0 0 3px var(--accent-tint), var(--shadow-1); }
 .node.anc { border-color: var(--accent-line); }
 .node.dim { opacity: .38; }
-.node .nb { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 1px; }
-.node .nm { font-size: 13px; line-height: 1.2; font-weight: 650; }
-.node .tt { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 11.5px; line-height: 1.25; }
-.node .em { font-size: 11px; line-height: 1.25; color: var(--accent); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.node .mt, .node .mo { margin-top: 1px; font: 500 10.5px/1.25 var(--font-mono); color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.node .nb { min-width: 0; flex: 1; height: 100%; display: flex; flex-direction: column; gap: 2px; }
+.node .nm { font-size: 14px; line-height: 1.2; font-weight: 680; letter-spacing: -.01em; }
+.node .tt { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 11.5px; line-height: 1.25; color: var(--ink-2); }
+.node .row { display: flex; gap: 6px; align-items: baseline; min-width: 0; font-size: 11px; line-height: 1.3; }
+.node .row .k { flex: none; width: 54px; color: var(--ink-3); font: 650 9px/1.3 var(--font-mono); letter-spacing: .06em; text-transform: uppercase; }
+.node .row .v { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.node .em .v { color: var(--accent); }
+.node .ft { margin-top: auto; padding-top: 5px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 2px; }
+.node .count { align-self: flex-start; font: 650 10px/1 var(--font-mono); letter-spacing: .02em; color: var(--accent); background: var(--accent-tint); border-radius: 999px; padding: 3px 7px; }
 .node .mg { font-size: 10.5px; line-height: 1.25; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tg {
   position: absolute; right: -11px; top: 50%; transform: translateY(-50%);
@@ -293,7 +301,7 @@ const CLIENT = `
   var byId = {};
   people.forEach(function (p) { byId[p.id] = p; });
   var state = { view: 'map', q: '', dept: '', loc: '', missing: false, depth: 'all', collapsed: {}, selected: null, cam: { x: 48, y: 72, k: 1 } };
-  var NW = 252, NH = 136, GX = 16, GY = 36;
+  var NW = 280, NH = 168, GX = 22, GY = 48;
 
   function initials(name) {
     var parts = String(name || '?').split(/[^\\p{L}\\p{N}]+/u).filter(Boolean);
@@ -631,8 +639,8 @@ const CLIENT = `
         var path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
         var x1 = pos[id].x + NW / 2, y1 = pos[id].y + NH;
         var x2 = pos[child].x + NW / 2, y2 = pos[child].y;
-        var ym = (y1 + y2) / 2;
-        path.setAttribute('d', 'M ' + x1 + ' ' + y1 + ' C ' + x1 + ' ' + ym + ', ' + x2 + ' ' + ym + ', ' + x2 + ' ' + y2);
+        var ym = y1 + Math.round((y2 - y1) * 0.46);
+        path.setAttribute('d', 'M ' + x1 + ' ' + y1 + ' V ' + ym + ' H ' + x2 + ' V ' + y2);
         path.setAttribute('class', 'edge' + (anc[id] && anc[child] ? ' on' : ''));
         svg.appendChild(path);
       });
@@ -643,11 +651,11 @@ const CLIENT = `
     }
     list.forEach(function (id) {
       var p = byId[id];
-      var btn = el('button', 'node' + (state.selected === id ? ' sel' : '') + (anc[id] && state.selected !== id ? ' anc' : '') + (matches(p) ? '' : ' dim'));
+      var manager = (p.managerId && byId[p.managerId]) ? byId[p.managerId].name : '';
+      var btn = el('button', 'node' + (manager ? '' : ' root') + (state.selected === id ? ' sel' : '') + (anc[id] && state.selected !== id ? ' anc' : '') + (matches(p) ? '' : ' dim'));
       btn.type = 'button';
       btn.style.left = pos[id].x + 'px';
       btn.style.top = pos[id].y + 'px';
-      var manager = (p.managerId && byId[p.managerId]) ? byId[p.managerId].name : '';
       var avatar = el('div', av(p.name)); avatar.textContent = initials(p.name);
       var body = el('div', 'nb');
       var nm = el('div', 'nm'); text(nm, p.name);
@@ -660,25 +668,27 @@ const CLIENT = `
         var tt = el('div', 'tt'); text(tt, role.join(' \\u00b7 '));
         body.appendChild(tt);
       }
-      if (p.email) {
-        var em = el('div', 'em'); text(em, p.email);
-        body.appendChild(em);
+      function field(cls, label, value) {
+        if (!value) return;
+        var row = el('div', 'row ' + cls);
+        var k = el('span', 'k'); k.textContent = label;
+        var v = el('span', 'v'); text(v, value);
+        row.appendChild(k); row.appendChild(v);
+        body.appendChild(row);
       }
-      var contact = [];
-      if (p.phone) contact.push(p.phone);
-      else if (p.mobile) contact.push(p.mobile);
-      if (p.location) contact.push(p.location);
-      contact.push((p.directReportCount || 0) + ' reports');
-      var mt = el('div', 'mt'); text(mt, contact.join(' \\u00b7 '));
-      body.appendChild(mt);
-      if (p.phone && p.mobile && p.mobile !== p.phone) {
-        var mo = el('div', 'mo'); text(mo, p.mobile);
-        body.appendChild(mo);
-      }
+      field('em', 'Email', p.email);
+      if (p.phone) field('ph', 'Phone', p.phone);
+      else field('mo', 'Mobile', p.mobile);
+      if (p.phone && p.mobile && p.mobile !== p.phone) field('mo', 'Mobile', p.mobile);
+      field('loc', 'Location', p.location);
+      var ft = el('div', 'ft');
+      var count = el('div', 'count'); text(count, (p.directReportCount || 0) + ' reports');
+      ft.appendChild(count);
       if (manager) {
         var mg = el('div', 'mg'); text(mg, 'Reports to ' + manager);
-        body.appendChild(mg);
+        ft.appendChild(mg);
       }
+      body.appendChild(ft);
       var tip = [p.name, p.title, p.department, p.company, p.email, p.phone, p.mobile, p.location, manager].filter(Boolean);
       tip.push((p.directReportCount || 0) + ' reports');
       btn.title = tip.join('\\n');
@@ -851,7 +861,7 @@ try {
       <h1>${esc(model.title)}</h1>
       <div class="sub">${model.people.length} people${when}</div>
     </div>
-    <input class="search" id="q" type="search" placeholder="Search name, email, phone, title, department, location" aria-label="Search people">
+    <input class="search" id="q" type="search" placeholder="Search name, email, phone, location" aria-label="Search people">
   </header>
   <div id="view"></div>
 </div>
